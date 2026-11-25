@@ -70,7 +70,7 @@ data "aws_iam_policy_document" "policy_rolepolicy_document" {
   statement {
     sid       = "DescribeLogGroups"
     actions   = ["logs:DescribeLogGroups"]
-    resources = ["arn:${local.partition}:logs:${local.region}:${local.account_id}:*"]
+    resources = ["*"]
   }
 }
 
@@ -132,12 +132,13 @@ resource "aws_kms_key" "log_key" {
   }
 }
 
-# KMS Policy - it allows the use of the Key by the CloudWatch log groups created in this sample
+# KMS Policy - it allows the use of the Key by the CloudWatch log groups created in this sample.
+# A key policy always refers to the key it is attached to, hence resources = ["*"].
 data "aws_iam_policy_document" "policy_kms_logs_document" {
   statement {
     sid       = "Enable IAM User Permissions"
     actions   = ["kms:*"]
-    resources = ["arn:${local.partition}:kms:${local.region}:${local.account_id}:*"]
+    resources = ["*"]
 
     principals {
       type        = "AWS"
@@ -154,7 +155,7 @@ data "aws_iam_policy_document" "policy_kms_logs_document" {
       "kms:GenerateDataKey*",
       "kms:Describe*"
     ]
-    resources = ["arn:${local.partition}:kms:${local.region}:${local.account_id}:*"]
+    resources = ["*"]
 
     principals {
       type        = "Service"

@@ -3,14 +3,19 @@
 
 # --- modules/iam_kms/outputs.tf ---
 
+# The outputs that hand a role or profile to another module depend on the
+# role's policy/attachment, so consumers are not created before the role can
+# actually do anything (the output expression alone only depends on the role).
 output "vpc_flowlog_role" {
   value       = aws_iam_role.vpc_flowlogs_role.arn
   description = "ARN of the role to use in the VPC Flow Logs to create."
+  depends_on  = [aws_iam_role_policy.vpc_flowlogs_role_policy]
 }
 
 output "ec2_iam_instance_profile" {
   value       = aws_iam_instance_profile.ec2_instance_profile.name
   description = "EC2 instance profile to use in the EC2 instance(s) to create."
+  depends_on  = [aws_iam_role_policy_attachment.ssm_managed_instance_core]
 }
 
 output "kms_arn" {
