@@ -3,7 +3,7 @@
 This sample contains [Terraform](./terraform) and [AWS CDK](./cdk) code to deploy an AWS Site-to-Site VPN Private IP VPN over AWS Direct Connect. In both examples, the following resources are created by default:
 
 - Direct Connect gateway. By default, both examples create a new Direct Connect gateway resource. If you want to test this code over an existing Direct Connect gateway, check each specific example to understand how you can configure this.
-- Customer gateway, and **AWS Site-to-Site VPN Private IP VPN**. Both tunnels are pinned to IKEv2 with AES256-GCM-16, SHA2-384 and Diffie-Hellman groups 20/21, and the pre-shared keys are stored in AWS Secrets Manager and are not exposed in outputs; Terraform state (or CloudFormation describe output) still holds sensitive attributes, protect it accordingly.
+- Customer gateway, and **AWS Site-to-Site VPN Private IP VPN**. Both tunnels are pinned to IKEv2 with AES256-GCM-16, SHA2-384 and Diffie-Hellman groups 20/21, and the pre-shared keys are stored in AWS Secrets Manager and are not exposed in outputs. The Terraform state holds only `*****REDACTED*****` markers for the tunnel keys, plus the sensitive `customer_gateway_configuration` attribute (observed on apply), so protect the state (and CloudFormation describe output) accordingly. The service deletes the secret when the VPN is destroyed (observed).
 - AWS Transit Gateway, and one Transit Gateway Route Table where the spoke VPCs and the VPN are associated and propagate their routes. The Direct Connect gateway attachment is deliberately kept out of that table (see *Routing design*).
 - Two Spoke VPCs, each in two Availability Zones with one EC2 instance per Availability Zone (Amazon Linux 2023), VPC endpoints (AWS Systems Manager) to test the end-to-end connectivity, and VPC Flow Logs to a KMS-encrypted CloudWatch log group.
 
@@ -32,6 +32,10 @@ The on-premises device must support the pinned tunnel proposal (IKEv2, AES256-GC
 ## Upgrading from an earlier version
 
 Both variants moved to current toolchains (Terraform: `hashicorp/aws` 6.x and `aws-ia/vpc/aws` 4.9.0; CDK: `aws-cdk-lib` 2.278 with CloudFormation L1 resources instead of custom resources) and are not state-compatible with the previous code. Run `terraform destroy` / `cdk destroy` with the old code first, then deploy with the new code. Do not apply the new code over an existing deployment.
+
+## Deleting the deployment
+
+In the Terraform variant, `terraform destroy` waits 90 seconds between deleting the VPN and deleting the Direct Connect gateway association: Direct Connect still reports the Private IP VPN as present for a short time after EC2 reports it deleted, and refuses to delete the association until it no longer does.
 
 ## References
 
