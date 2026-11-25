@@ -50,12 +50,15 @@ resource "aws_iam_role" "vpc_flowlogs_role" {
   assume_role_policy = data.aws_iam_policy_document.policy_role_document.json
 }
 
-# IAM Role Policy - write only to the log groups of this sample
+# IAM Role Policy - write only to the log groups of this sample.
+# No logs:CreateLogGroup: the log groups are created (KMS-encrypted, with
+# retention) by this configuration. If the role could create log groups, the
+# VPC Flow Logs service would recreate them, unencrypted and without retention,
+# after terraform destroy deletes them (observed on the deploy test).
 data "aws_iam_policy_document" "policy_rolepolicy_document" {
   statement {
     sid = "WriteFlowLogs"
     actions = [
-      "logs:CreateLogGroup",
       "logs:CreateLogStream",
       "logs:PutLogEvents",
       "logs:DescribeLogStreams"

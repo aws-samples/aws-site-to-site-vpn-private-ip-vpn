@@ -32,3 +32,8 @@ output "log_group_arn_prefix" {
   value       = local.log_group_arn_prefix
   description = "ARN prefix of CloudWatch log groups in this account and Region (up to and including \"log-group:\")."
 }
+
+output "flow_log_role_actions" {
+  value       = sort(distinct(flatten([for s in data.aws_iam_policy_document.policy_rolepolicy_document.statement : tolist(s.actions)])))
+  description = "Actions granted to the VPC Flow Logs role (used by the plan tests)."
+}
