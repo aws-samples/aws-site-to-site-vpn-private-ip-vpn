@@ -39,6 +39,23 @@ variable "ec2_iam_instance_profile" {
 }
 
 variable "ec2_security_group" {
-  type        = any
-  description = "Information about the Security Groups to create."
+  type = object({
+    name        = string
+    description = string
+    ingress = map(object({
+      description = string
+      from        = number
+      to          = number
+      protocol    = string
+      cidr_blocks = list(string)
+    }))
+    egress = map(object({
+      description = string
+      from        = number
+      to          = number
+      protocol    = string
+      cidr_blocks = list(string)
+    }))
+  })
+  description = "Information about the Security Group to create."
 }
