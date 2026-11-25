@@ -50,8 +50,9 @@ export function parseIPv4(text: string, field: string): number {
     throw new Error(`${field}: '${text}' is not an IPv4 address`);
   }
   return parts.reduce((acc, part) => {
-    if (!/^\d{1,3}$/.test(part) || Number(part) > 255) {
-      throw new Error(`${field}: '${text}' is not an IPv4 address`);
+    // No leading zeros: EC2 rejects '010.100.0.1' and some parsers read it as octal.
+    if (!/^(0|[1-9]\d{0,2})$/.test(part) || Number(part) > 255) {
+      throw new Error(`${field}: '${text}' is not an IPv4 address (four decimal octets 0-255, no leading zeros)`);
     }
     return acc * 256 + Number(part);
   }, 0);
@@ -90,6 +91,11 @@ function formatIPv4(address: number): string {
   return [24, 16, 8, 0].map((shift) => (address >>> shift) & 255).join('.');
 }
 
+function broadcastAddress(cidr: Cidr): number {
+  if (cidr.prefix === 0) return 0xffffffff;
+  return (cidr.network | (0xffffffff >>> cidr.prefix)) >>> 0;
+}
+
 export function cidrContains(cidr: Cidr, address: number): boolean {
   return maskAddress(address, cidr.prefix) === cidr.network;
 }
@@ -110,12 +116,23 @@ function isRfc1918(cidr: Cidr): boolean {
 
 type Raw = Record<string, unknown>;
 
-function section(raw: unknown, name: string): Raw {
+function section(raw: unknown, name: string, allowedKeys: readonly string[]): Raw {
   const value = (raw as Raw | undefined)?.[name];
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error(`${name}: section is missing or is not a mapping`);
   }
+  rejectUnknownKeys(value as Raw, name, allowedKeys);
   return value as Raw;
+}
+
+// A key the validator does not know is a typo or a retired setting (such as
+// CIDRtoTGW): silently ignoring it would deploy something other than intended.
+function rejectUnknownKeys(obj: Raw, where: string, allowedKeys: readonly string[]): void {
+  for (const key of Object.keys(obj)) {
+    if (!allowedKeys.includes(key)) {
+      throw new Error(`${where}: unknown key '${key}' (allowed: ${allowedKeys.join(', ')})`);
+    }
+  }
 }
 
 function readString(obj: Raw, field: string): string {
@@ -157,13 +174,31 @@ function readAmazonAsn(obj: Raw, field: string): number {
   return asn;
 }
 
+// ASNs AWS reserves for its own side; a customer gateway cannot use them.
+const AWS_RESERVED_ASNS = [7224, 9059, 10124, 17493];
+
 function readCustomerAsn(obj: Raw, field: string): number {
   const asn = readInteger(obj, field);
   if (asn < 1 || asn > 4294967294) {
     throw new Error(`${field}: ${asn} is outside 1-4294967294`);
   }
+  if (AWS_RESERVED_ASNS.includes(asn)) {
+    throw new Error(`${field}: ${asn} is reserved by AWS (${AWS_RESERVED_ASNS.join(', ')})`);
+  }
   return asn;
 }
+
+// Transit Gateway CIDR blocks must be /24 or larger.
+const TGW_CIDR_MAX_PREFIX = 24;
+// Each spoke carves two /26 and two /28 subnets (two AZs) out of its CIDR, which
+// needs a /24 or larger; the VPC CIDR itself may not exceed /16.
+const SPOKE_CIDR_MIN_PREFIX = 16;
+const SPOKE_CIDR_MAX_PREFIX = 24;
+
+const TOP_LEVEL_KEYS = ['AppName', 'ASNNumbers', 'Parameters', 'VPCA', 'VPCB'] as const;
+const ASN_KEYS = ['AmazonSideDXGW', 'AmazonSideTGW', 'CustomerSide'] as const;
+const PARAMETER_KEYS = ['TGWCIDR', 'DXPrefixes', 'CGWIP', 'OnPremisesCidrs'] as const;
+const VPC_KEYS = ['CIDR'] as const;
 
 // ---------------------------------------------------------------------------
 // Validation
@@ -176,12 +211,13 @@ export function validateConfig(raw: unknown): Config {
     throw new Error('configuration file is empty or not a YAML mapping');
   }
   const top = raw as Raw;
+  rejectUnknownKeys(top, 'configuration', TOP_LEVEL_KEYS);
   const appName = readString(top, 'AppName');
   if (!/^[A-Za-z0-9-]+$/.test(appName)) {
     throw new Error(`AppName: '${appName}' may only contain letters, digits and '-' (it prefixes CloudFormation export names)`);
   }
 
-  const asn = section(top, 'ASNNumbers');
+  const asn = section(top, 'ASNNumbers', ASN_KEYS);
   const asnNumbers: ASNNumbers = {
     AmazonSideDXGW: readAmazonAsn(asn, 'AmazonSideDXGW'),
     AmazonSideTGW: readAmazonAsn(asn, 'AmazonSideTGW'),
@@ -192,14 +228,22 @@ export function validateConfig(raw: unknown): Config {
     throw new Error(`ASNNumbers: AmazonSideDXGW, AmazonSideTGW and CustomerSide must be three different ASNs (got ${asnValues.join(', ')})`);
   }
 
-  const params = section(top, 'Parameters');
+  const params = section(top, 'Parameters', PARAMETER_KEYS);
   const tgwCidr = parseCidr(readString(params, 'TGWCIDR'), 'Parameters.TGWCIDR');
+  if (tgwCidr.prefix > TGW_CIDR_MAX_PREFIX) {
+    throw new Error(`Parameters.TGWCIDR: '${tgwCidr.text}' is smaller than /${TGW_CIDR_MAX_PREFIX} (Transit Gateway CIDR blocks must be /${TGW_CIDR_MAX_PREFIX} or larger)`);
+  }
   const dxPrefixes = readStringList(params, 'DXPrefixes', [tgwCidr.text]).map((c, i) => parseCidr(c, `Parameters.DXPrefixes[${i}]`));
   const cgwIpText = readString(params, 'CGWIP');
   const cgwIp = parseIPv4(cgwIpText, 'Parameters.CGWIP');
   const onPrem = readStringList(params, 'OnPremisesCidrs').map((c, i) => parseCidr(c, `Parameters.OnPremisesCidrs[${i}]`));
-  const vpcA = parseCidr(readString(section(top, 'VPCA'), 'CIDR'), 'VPCA.CIDR');
-  const vpcB = parseCidr(readString(section(top, 'VPCB'), 'CIDR'), 'VPCB.CIDR');
+  const vpcA = parseCidr(readString(section(top, 'VPCA', VPC_KEYS), 'CIDR'), 'VPCA.CIDR');
+  const vpcB = parseCidr(readString(section(top, 'VPCB', VPC_KEYS), 'CIDR'), 'VPCB.CIDR');
+  for (const [field, cidr] of [['VPCA.CIDR', vpcA], ['VPCB.CIDR', vpcB]] as Array<[string, Cidr]>) {
+    if (cidr.prefix < SPOKE_CIDR_MIN_PREFIX || cidr.prefix > SPOKE_CIDR_MAX_PREFIX) {
+      throw new Error(`${field}: '${cidr.text}' must be between /${SPOKE_CIDR_MIN_PREFIX} and /${SPOKE_CIDR_MAX_PREFIX} (two /26 and two /28 subnets are carved from it)`);
+    }
+  }
 
   // Every range in this sample is private.
   const named: Array<[string, Cidr]> = [
@@ -233,18 +277,38 @@ export function validateConfig(raw: unknown): Config {
     }
   }
 
-  // DX prefixes are what AWS announces to on premises; they must not claim on-premises space.
+  // DX prefixes are what AWS announces to on premises over Direct Connect. They
+  // must cover the TGW CIDR (the VPN outside addresses, or the tunnels never
+  // come up), must not claim on-premises space, and must not announce a spoke
+  // (that would be a cleartext path the audit flagged). No duplicates.
   for (const [i, prefix] of dxPrefixes.entries()) {
+    const duplicate = dxPrefixes.findIndex((other, j) => j < i && other.network === prefix.network && other.prefix === prefix.prefix);
+    if (duplicate !== -1) {
+      throw new Error(`Parameters.DXPrefixes[${i}] '${prefix.text}' duplicates Parameters.DXPrefixes[${duplicate}]`);
+    }
     for (const [j, range] of onPrem.entries()) {
       if (cidrsOverlap(prefix, range)) {
         throw new Error(`Parameters.DXPrefixes[${i}] '${prefix.text}' overlaps Parameters.OnPremisesCidrs[${j}] '${range.text}'`);
       }
     }
+    for (const [field, spoke] of [['VPCA.CIDR', vpcA], ['VPCB.CIDR', vpcB]] as Array<[string, Cidr]>) {
+      if (cidrsOverlap(prefix, spoke)) {
+        throw new Error(`Parameters.DXPrefixes[${i}] '${prefix.text}' overlaps ${field} '${spoke.text}' (spoke CIDRs are learned over the VPN, never announced over Direct Connect)`);
+      }
+    }
+  }
+  if (!dxPrefixes.some((prefix) => prefix.prefix <= tgwCidr.prefix && cidrContains(prefix, tgwCidr.network))) {
+    throw new Error(`Parameters.DXPrefixes: no entry covers Parameters.TGWCIDR '${tgwCidr.text}' (the VPN outside addresses must be announced over Direct Connect)`);
   }
 
-  // The customer gateway lives on premises, not in any AWS range.
-  if (!onPrem.some((range) => cidrContains(range, cgwIp))) {
+  // The customer gateway lives on premises, not in any AWS range, and is a
+  // host address (not the network or broadcast address of its range).
+  const cgwRange = onPrem.find((range) => cidrContains(range, cgwIp));
+  if (cgwRange === undefined) {
     throw new Error(`Parameters.CGWIP: '${cgwIpText}' is not inside any Parameters.OnPremisesCidrs entry`);
+  }
+  if (cgwRange.prefix <= 30 && (cgwIp === cgwRange.network || cgwIp === broadcastAddress(cgwRange))) {
+    throw new Error(`Parameters.CGWIP: '${cgwIpText}' is the ${cgwIp === cgwRange.network ? 'network' : 'broadcast'} address of '${cgwRange.text}', not a host address`);
   }
   for (const [field, cidr] of [['Parameters.TGWCIDR', tgwCidr], ['VPCA.CIDR', vpcA], ['VPCB.CIDR', vpcB]] as Array<[string, Cidr]>) {
     if (cidrContains(cidr, cgwIp)) {

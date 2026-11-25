@@ -24,6 +24,21 @@ describe('sample configuration', () => {
     delete raw.Parameters.DXPrefixes;
     expect(validateConfig(raw).Parameters.DXPrefixes).toEqual(['10.255.255.0/24']);
   });
+
+  test('accepts a DX prefix that is a supernet of the TGW CIDR', () => {
+    const raw = sample();
+    raw.Parameters.DXPrefixes = ['10.255.0.0/16'];
+    expect(validateConfig(raw).Parameters.DXPrefixes).toEqual(['10.255.0.0/16']);
+  });
+
+  test('accepts the spoke and TGW size limits', () => {
+    const raw = sample();
+    raw.Parameters.TGWCIDR = '10.255.0.0/16';
+    raw.Parameters.DXPrefixes = ['10.255.0.0/16'];
+    raw.VPCA.CIDR = '10.1.0.0/16';
+    raw.VPCB.CIDR = '10.2.0.0/24';
+    expect(() => validateConfig(raw)).not.toThrow();
+  });
 });
 
 describe('config name', () => {
@@ -59,6 +74,46 @@ describe('validation rejects', () => {
     expectRejected((r) => { r.Parameters.CGWIP = '10.100.0.1/32'; }, /not an IPv4 address/);
   });
 
+  test('IPv4 octets with leading zeros', () => {
+    expectRejected((r) => { r.Parameters.CGWIP = '010.100.0.1'; }, /CGWIP: '010\.100\.0\.1' is not an IPv4 address .*no leading zeros/);
+    expectRejected((r) => { r.VPCA.CIDR = '10.0.00.0/24'; }, /VPCA\.CIDR: '10\.0\.00\.0\/24' is not an IPv4 CIDR/);
+  });
+
+  test('a customer gateway IP that is the network or broadcast address of its range', () => {
+    expectRejected((r) => { r.Parameters.CGWIP = '10.100.0.0'; }, /CGWIP: '10\.100\.0\.0' is the network address of '10\.100\.0\.0\/16'/);
+    expectRejected((r) => { r.Parameters.CGWIP = '10.100.255.255'; }, /CGWIP: '10\.100\.255\.255' is the broadcast address of '10\.100\.0\.0\/16'/);
+  });
+
+  test('a Transit Gateway CIDR smaller than /24', () => {
+    expectRejected((r) => { r.Parameters.TGWCIDR = '10.255.255.0/25'; r.Parameters.DXPrefixes = ['10.255.255.0/25']; }, /TGWCIDR: '10\.255\.255\.0\/25' is smaller than \/24/);
+  });
+
+  test('a spoke CIDR outside /16-/24', () => {
+    expectRejected((r) => { r.VPCA.CIDR = '10.0.0.0/25'; }, /VPCA\.CIDR: '10\.0\.0\.0\/25' must be between \/16 and \/24/);
+    expectRejected((r) => { r.VPCB.CIDR = '10.2.0.0/15'; }, /VPCB\.CIDR: '10\.2\.0\.0\/15' must be between \/16 and \/24/);
+  });
+
+  test('DX prefixes that miss the TGW CIDR, announce a spoke, or repeat', () => {
+    expectRejected((r) => { r.Parameters.DXPrefixes = ['10.200.0.0/24']; }, /DXPrefixes: no entry covers Parameters\.TGWCIDR '10\.255\.255\.0\/24'/);
+    expectRejected((r) => { r.Parameters.DXPrefixes = ['10.255.255.0/25']; }, /DXPrefixes: no entry covers/);
+    expectRejected((r) => { r.Parameters.DXPrefixes = ['10.255.255.0/24', '10.0.0.0/24']; }, /DXPrefixes\[1\] '10\.0\.0\.0\/24' overlaps VPCA\.CIDR/);
+    expectRejected((r) => { r.Parameters.DXPrefixes = ['10.0.0.0/8']; }, /DXPrefixes\[0\] '10\.0\.0\.0\/8' overlaps/);
+    expectRejected((r) => { r.Parameters.DXPrefixes = ['10.255.255.0/24', '10.255.255.0/24']; }, /DXPrefixes\[1\] '10\.255\.255\.0\/24' duplicates Parameters\.DXPrefixes\[0\]/);
+  });
+
+  test('unknown configuration keys, naming the key', () => {
+    expectRejected((r) => { r.VPCA.CIDRtoTGW = '0.0.0.0/0'; }, /VPCA: unknown key 'CIDRtoTGW' \(allowed: CIDR\)/);
+    expectRejected((r) => { r.Parameters.CGWIp = '10.100.0.1'; }, /Parameters: unknown key 'CGWIp'/);
+    expectRejected((r) => { r.ASNNumbers.CustomerSideASN = 65000; }, /ASNNumbers: unknown key 'CustomerSideASN'/);
+    expectRejected((r) => { r.Region = 'eu-west-2'; }, /configuration: unknown key 'Region' \(allowed: AppName, ASNNumbers, Parameters, VPCA, VPCB\)/);
+  });
+
+  test('AWS-reserved customer ASNs', () => {
+    for (const asn of [7224, 9059, 10124, 17493]) {
+      expectRejected((r) => { r.ASNNumbers.CustomerSide = asn; }, new RegExp(`CustomerSide: ${asn} is reserved by AWS`));
+    }
+  });
+
   test('non-RFC1918 ranges', () => {
     expectRejected((r) => { r.VPCB.CIDR = '203.0.113.0/24'; }, /VPCB\.CIDR: '203\.0\.113\.0\/24' is not an RFC 1918 range/);
     expectRejected((r) => { r.Parameters.TGWCIDR = '10.0.0.0/7'; }, /not an RFC 1918 range/);
@@ -66,7 +121,7 @@ describe('validation rejects', () => {
   });
 
   test('overlapping spoke, TGW and on-premises CIDRs', () => {
-    expectRejected((r) => { r.VPCB.CIDR = '10.0.0.0/25'; }, /VPCA\.CIDR '10\.0\.0\.0\/24' overlaps VPCB\.CIDR '10\.0\.0\.0\/25'/);
+    expectRejected((r) => { r.VPCB.CIDR = '10.0.0.0/24'; }, /VPCA\.CIDR '10\.0\.0\.0\/24' overlaps VPCB\.CIDR '10\.0\.0\.0\/24'/);
     expectRejected((r) => { r.Parameters.TGWCIDR = '10.0.0.0/16'; }, /Parameters\.TGWCIDR '10\.0\.0\.0\/16' overlaps VPCA\.CIDR/);
     expectRejected((r) => { r.Parameters.OnPremisesCidrs = ['10.0.0.0/8']; }, /VPCA\.CIDR.*overlaps Parameters\.OnPremisesCidrs\[0\]|TGWCIDR.*overlaps Parameters\.OnPremisesCidrs\[0\]/);
   });
