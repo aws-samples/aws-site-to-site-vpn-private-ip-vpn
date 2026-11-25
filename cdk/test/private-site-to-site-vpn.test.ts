@@ -135,11 +135,17 @@ describe('PreparationStack', () => {
     });
   });
 
-  test('instance role has exactly one managed policy: AmazonSSMManagedInstanceCore', () => {
+  test('instance role trusts EC2 for this account only and has exactly one managed policy: AmazonSSMManagedInstanceCore', () => {
     const role = template.findResources('AWS::IAM::Role', {
       Properties: { AssumeRolePolicyDocument: { Statement: [{ Principal: { Service: 'ec2.amazonaws.com' } }] } },
     });
     expect(Object.keys(role)).toHaveLength(1);
+    expect(Object.values(role)[0].Properties.AssumeRolePolicyDocument.Statement).toEqual([{
+      Action: 'sts:AssumeRole',
+      Effect: 'Allow',
+      Principal: { Service: 'ec2.amazonaws.com' },
+      Condition: { StringEquals: { 'aws:SourceAccount': { Ref: 'AWS::AccountId' } } },
+    }]);
     const arns = Object.values(role)[0].Properties.ManagedPolicyArns;
     expect(arns).toHaveLength(1);
     expect(JSON.stringify(arns)).toContain(':iam::aws:policy/AmazonSSMManagedInstanceCore');
@@ -162,12 +168,17 @@ describe('PreparationStack', () => {
         }],
       },
     });
+    // write actions scoped to this account/region; DescribeLogGroups (no resource-level support) on '*'
     template.hasResourceProperties('AWS::IAM::Policy', {
       PolicyDocument: {
-        Statement: [{
-          Action: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogGroups', 'logs:DescribeLogStreams'],
-          Resource: { 'Fn::Join': ['', [...PARTITION_ARN_PREFIX, ':logs:', { Ref: 'AWS::Region' }, ':', { Ref: 'AWS::AccountId' }, ':*']] },
-        }],
+        Statement: [
+          {
+            Action: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogStreams'],
+            Effect: 'Allow',
+            Resource: { 'Fn::Join': ['', [...PARTITION_ARN_PREFIX, ':logs:', { Ref: 'AWS::Region' }, ':', { Ref: 'AWS::AccountId' }, ':*']] },
+          },
+          { Action: 'logs:DescribeLogGroups', Effect: 'Allow', Resource: '*' },
+        ],
       },
     });
   });

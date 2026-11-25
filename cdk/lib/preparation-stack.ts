@@ -94,9 +94,13 @@ export class PreparationStack extends Stack {
 
     // SHARED RESOURCES for the spoke VPC stacks (one of each per variant)
 
-    // Instance role: Systems Manager access only.
+    // Instance role: Systems Manager access only. The trust is bound to this
+    // account (same shape as the Terraform variant). If the instances do not
+    // register with SSM on the first apply, remove the condition (OD-17).
     this.instanceRole = new iam.Role(this, 'InstanceRole', {
-      assumedBy: new iam.ServicePrincipal('ec2.amazonaws.com'),
+      assumedBy: new iam.ServicePrincipal('ec2.amazonaws.com', {
+        conditions: { StringEquals: { 'aws:SourceAccount': this.account } },
+      }),
       managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName('AmazonSSMManagedInstanceCore')],
     });
 
@@ -129,9 +133,15 @@ export class PreparationStack extends Stack {
         },
       }),
     });
+    // Write actions are scoped to this account and region's log groups;
+    // logs:DescribeLogGroups has no resource-level support, so it gets '*'.
     this.flowLogRole.addToPolicy(new iam.PolicyStatement({
-      actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogGroups', 'logs:DescribeLogStreams'],
+      actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogStreams'],
       resources: [this.formatArn({ service: 'logs', resource: '*' })],
+    }));
+    this.flowLogRole.addToPolicy(new iam.PolicyStatement({
+      actions: ['logs:DescribeLogGroups'],
+      resources: ['*'],
     }));
 
     // Outputs (export names are namespaced by AppName so deployments cannot collide)
