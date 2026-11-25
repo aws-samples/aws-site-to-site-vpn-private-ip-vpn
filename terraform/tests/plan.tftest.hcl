@@ -60,39 +60,76 @@ run "defaults" {
 
   assert {
     condition     = aws_vpn_connection.private_ip_vpn.preshared_key_storage == "SecretsManager"
-    error_message = "Pre-shared keys must be stored in AWS Secrets Manager, not in state."
+    error_message = "Pre-shared keys must be stored in AWS Secrets Manager."
   }
 
   assert {
     condition = alltrue([
       aws_vpn_connection.private_ip_vpn.tunnel1_ike_versions == toset(["ikev2"]),
-      aws_vpn_connection.private_ip_vpn.tunnel2_ike_versions == toset(["ikev2"]),
       aws_vpn_connection.private_ip_vpn.tunnel1_phase1_encryption_algorithms == toset(["AES256-GCM-16"]),
-      aws_vpn_connection.private_ip_vpn.tunnel1_phase2_encryption_algorithms == toset(["AES256-GCM-16"]),
-      aws_vpn_connection.private_ip_vpn.tunnel2_phase1_encryption_algorithms == toset(["AES256-GCM-16"]),
-      aws_vpn_connection.private_ip_vpn.tunnel2_phase2_encryption_algorithms == toset(["AES256-GCM-16"]),
       aws_vpn_connection.private_ip_vpn.tunnel1_phase1_integrity_algorithms == toset(["SHA2-384"]),
-      aws_vpn_connection.private_ip_vpn.tunnel2_phase2_integrity_algorithms == toset(["SHA2-384"]),
       aws_vpn_connection.private_ip_vpn.tunnel1_phase1_dh_group_numbers == toset([20, 21]),
-      aws_vpn_connection.private_ip_vpn.tunnel2_phase2_dh_group_numbers == toset([20, 21]),
+      aws_vpn_connection.private_ip_vpn.tunnel1_phase2_encryption_algorithms == toset(["AES256-GCM-16"]),
+      aws_vpn_connection.private_ip_vpn.tunnel1_phase2_integrity_algorithms == toset(["SHA2-384"]),
+      aws_vpn_connection.private_ip_vpn.tunnel1_phase2_dh_group_numbers == toset([20, 21]),
       aws_vpn_connection.private_ip_vpn.tunnel1_startup_action == "start",
+    ])
+    error_message = "Tunnel 1 must pin IKEv2, AES256-GCM-16, SHA2-384 and DH groups 20/21 in both phases, and startup_action start."
+  }
+
+  assert {
+    condition = alltrue([
+      aws_vpn_connection.private_ip_vpn.tunnel2_ike_versions == toset(["ikev2"]),
+      aws_vpn_connection.private_ip_vpn.tunnel2_phase1_encryption_algorithms == toset(["AES256-GCM-16"]),
+      aws_vpn_connection.private_ip_vpn.tunnel2_phase1_integrity_algorithms == toset(["SHA2-384"]),
+      aws_vpn_connection.private_ip_vpn.tunnel2_phase1_dh_group_numbers == toset([20, 21]),
+      aws_vpn_connection.private_ip_vpn.tunnel2_phase2_encryption_algorithms == toset(["AES256-GCM-16"]),
+      aws_vpn_connection.private_ip_vpn.tunnel2_phase2_integrity_algorithms == toset(["SHA2-384"]),
+      aws_vpn_connection.private_ip_vpn.tunnel2_phase2_dh_group_numbers == toset([20, 21]),
       aws_vpn_connection.private_ip_vpn.tunnel2_startup_action == "start",
     ])
-    error_message = "Both tunnels must pin IKEv2, AES256-GCM-16, SHA2-384, DH groups 20/21 and startup_action start."
+    error_message = "Tunnel 2 must pin IKEv2, AES256-GCM-16, SHA2-384 and DH groups 20/21 in both phases, and startup_action start."
   }
 
+  # Security Groups are asserted on the planned module resources (exported by
+  # modules/compute), not on the local they are built from.
   assert {
     condition = alltrue(flatten([
-      for rule in values(local.security_groups.instance.ingress) : [
-        for cidr in rule.cidr_blocks : cidr != "0.0.0.0/0"
+      for vpc in module.compute : [
+        for rule in vpc.security_group_rules.ingress : [
+          for cidr in rule.cidr_blocks : cidr != "0.0.0.0/0"
+        ]
       ]
     ]))
-    error_message = "No instance Security Group ingress rule may use 0.0.0.0/0."
+    error_message = "No planned instance Security Group ingress rule may use 0.0.0.0/0."
   }
 
   assert {
-    condition     = alltrue([for rule in values(local.security_groups.instance.ingress) : rule.protocol == "icmp" && rule.from == 8])
-    error_message = "Instance Security Group ingress must be ICMP echo-request only."
+    condition = alltrue([
+      for vpc in module.compute : length(vpc.security_group_rules.ingress) == 1 && alltrue([
+        for rule in vpc.security_group_rules.ingress :
+        rule.protocol == "icmp" && rule.from_port == 8 && rule.to_port == -1
+        && toset(rule.cidr_blocks) == toset(concat(local.spoke_cidrs, var.on_premises_cidrs))
+      ])
+    ])
+    error_message = "Each planned instance Security Group must allow only ICMP echo-request from the spoke and on-premises CIDRs."
+  }
+
+  assert {
+    condition     = length(module.compute) == length(local.spoke_vpcs) && alltrue([for vpc in module.compute : length(vpc.instances_created) == 2])
+    error_message = "Each spoke must plan two instances (one per Availability Zone, parity with the CDK variant)."
+  }
+
+  # Route table membership: exactly one association and one propagation per
+  # spoke plus one for the VPN; nothing for the Direct Connect gateway attachment.
+  assert {
+    condition = alltrue([
+      toset(keys(aws_ec2_transit_gateway_route_table_association.spoke_tgw_association)) == toset(keys(local.spoke_vpcs)),
+      toset(keys(aws_ec2_transit_gateway_route_table_propagation.spoke_tgw_propagation)) == toset(keys(local.spoke_vpcs)),
+      aws_ec2_transit_gateway_route_table_association.vpn_tgw_association != null,
+      aws_ec2_transit_gateway_route_table_propagation.vpn_tgw_propagation != null,
+    ])
+    error_message = "The route table must hold exactly length(spokes) + 1 associations and propagations (spokes and VPN only)."
   }
 
   assert {
@@ -168,4 +205,82 @@ run "rejects_long_identifier" {
   expect_failures = [
     var.identifier,
   ]
+}
+
+run "rejects_identifier_with_invalid_characters" {
+  command = plan
+
+  variables {
+    identifier = "bad+name"
+  }
+
+  expect_failures = [
+    var.identifier,
+  ]
+}
+
+run "rejects_fractional_asn" {
+  command = plan
+
+  variables {
+    asn_numbers = {
+      amazon_side_dxgw = 64531
+      amazon_side_tgw  = 64532.5
+      customer_side    = 64533
+    }
+  }
+
+  expect_failures = [
+    var.asn_numbers,
+  ]
+}
+
+# ---------- Direct Connect allowed prefixes must not reopen the cleartext path ----------
+run "rejects_dxgw_prefix_overlapping_spoke" {
+  command = plan
+
+  variables {
+    dxgw_allowed_prefixes = ["10.0.0.0/8"]
+  }
+
+  expect_failures = [
+    aws_dx_gateway_association.dxgw_tgw_association,
+  ]
+}
+
+run "rejects_dxgw_prefixes_not_covering_tgw_cidr" {
+  command = plan
+
+  variables {
+    dxgw_allowed_prefixes = ["10.255.255.128/25"]
+  }
+
+  expect_failures = [
+    aws_dx_gateway_association.dxgw_tgw_association,
+  ]
+}
+
+run "rejects_non_rfc1918_dxgw_prefix" {
+  command = plan
+
+  variables {
+    dxgw_allowed_prefixes = ["10.255.255.0/24", "8.0.0.0/8"]
+  }
+
+  expect_failures = [
+    aws_dx_gateway_association.dxgw_tgw_association,
+  ]
+}
+
+run "accepts_dxgw_supernet_of_tgw_cidr" {
+  command = plan
+
+  variables {
+    dxgw_allowed_prefixes = ["10.255.0.0/16"]
+  }
+
+  assert {
+    condition     = toset(aws_dx_gateway_association.dxgw_tgw_association.allowed_prefixes) == toset(["10.255.0.0/16"])
+    error_message = "A supernet of the Transit Gateway CIDR that avoids the spokes must be accepted."
+  }
 }

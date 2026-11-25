@@ -74,6 +74,11 @@ variable "asn_numbers" {
     condition     = length(distinct(values(var.asn_numbers))) == 3
     error_message = "The Direct Connect gateway, Transit Gateway and Customer gateway ASNs must all be different."
   }
+
+  validation {
+    condition     = alltrue([for asn in values(var.asn_numbers) : floor(asn) == asn])
+    error_message = "Every ASN must be a whole number."
+  }
 }
 
 # Transit Gateway CIDR blocks
