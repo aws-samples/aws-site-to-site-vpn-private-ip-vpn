@@ -7,3 +7,5 @@ node_modules
 # CDK asset staging directory
 .cdk.staging
 cdk.out
+# Context cache: may contain account ids and AZ data if a lookup is ever added
+cdk.context.json
