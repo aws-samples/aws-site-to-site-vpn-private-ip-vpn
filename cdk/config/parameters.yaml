@@ -1,20 +1,30 @@
+# Sample configuration. Copy to config/<name>.yaml and pass `-c config=<name>`.
+# All values are validated before synth (see lib/build-config.ts).
 AppName: "private-ip-vpn-example"
 
 ASNNumbers:
-  AmazonSideDXGW : 64531
-  AmazonSideTGW : 64532
-  CustomerSide : 64533
+  # Amazon-side ASNs must be private (64512-65534 or 4200000000-4294967294) and
+  # all three ASNs must differ.
+  AmazonSideDXGW: 64531
+  AmazonSideTGW: 64532
+  CustomerSide: 64533
 
 Parameters:
-  TGWCIDR : "10.0.0.0/24"
-  DXPrefixes : "10.0.0.0/8"
-  CGWIP : "10.0.0.1"
+  # Transit Gateway CIDR: the VPN's private outside IPs are allocated from it.
+  # Must not overlap the spoke VPCs or the on-premises ranges.
+  TGWCIDR: "10.255.255.0/24"
+  # Prefixes announced to on premises over Direct Connect. Keep this to the
+  # TGW CIDR (the VPN transport); spoke CIDRs are learned over the VPN instead.
+  DXPrefixes:
+    - "10.255.255.0/24"
+  # Private IP of your on-premises VPN device. Must sit inside OnPremisesCidrs.
+  CGWIP: "10.100.0.1"
+  # On-premises ranges allowed to reach the test instances (ICMP echo only).
+  OnPremisesCidrs:
+    - "10.100.0.0/16"
 
 VPCA:
-  CIDR: "10.0.1.0/24"
-  CIDRtoTGW: "10.0.2.0/24"
+  CIDR: "10.0.0.0/24"
 
 VPCB:
-  CIDR: "10.0.2.0/24"
-  CIDRtoTGW: "10.0.1.0/24"
-    
+  CIDR: "10.0.1.0/24"
