@@ -12,12 +12,14 @@ locals {
   # cleartext Direct Connect path.
   dxgw_allowed_prefixes = coalesce(var.dxgw_allowed_prefixes, var.tgw_cidr_blocks)
 
+  # Two Availability Zones per spoke with one instance each (parity with the
+  # CDK variant's maxAzs: 2).
   spoke_vpcs = {
     spoke-vpc-a = {
       cidr_block      = "10.0.0.0/24"
       private_subnets = ["10.0.0.0/26", "10.0.0.64/26", "10.0.0.128/26"]
       tgw_subnets     = ["10.0.0.192/28", "10.0.0.208/28", "10.0.0.224/28"]
-      number_azs      = 1
+      number_azs      = 2
       instance_type   = "t3.micro"
       flow_log_config = {
         retention_in_days = 7
@@ -27,7 +29,7 @@ locals {
       cidr_block      = "10.0.1.0/24"
       private_subnets = ["10.0.1.0/26", "10.0.1.64/26", "10.0.1.128/26"]
       tgw_subnets     = ["10.0.1.192/28", "10.0.1.208/28", "10.0.1.224/28"]
-      number_azs      = 1
+      number_azs      = 2
       instance_type   = "t3.micro"
       flow_log_config = {
         retention_in_days = 7
@@ -73,19 +75,20 @@ locals {
     }
   }
 
+  # Service names are partition-aware (cn.com.amazonaws.<region>.ssm in aws-cn).
   endpoint_service_names = {
     ssm = {
-      name        = "com.amazonaws.${var.aws_region}.ssm"
+      name        = "${data.aws_partition.current.reverse_dns_prefix}.${var.aws_region}.ssm"
       type        = "Interface"
       private_dns = true
     }
     ssmmessages = {
-      name        = "com.amazonaws.${var.aws_region}.ssmmessages"
+      name        = "${data.aws_partition.current.reverse_dns_prefix}.${var.aws_region}.ssmmessages"
       type        = "Interface"
       private_dns = true
     }
     ec2messages = {
-      name        = "com.amazonaws.${var.aws_region}.ec2messages"
+      name        = "${data.aws_partition.current.reverse_dns_prefix}.${var.aws_region}.ec2messages"
       type        = "Interface"
       private_dns = true
     }

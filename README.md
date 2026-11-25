@@ -3,9 +3,9 @@
 This sample contains [Terraform](./terraform) and [AWS CDK](./cdk) code to deploy an AWS Site-to-Site VPN Private IP VPN over AWS Direct Connect. In both examples, the following resources are created by default:
 
 - Direct Connect gateway. By default, both examples create a new Direct Connect gateway resource. If you want to test this code over an existing Direct Connect gateway, check each specific example to understand how you can configure this.
-- Customer gateway, and **AWS Site-to-Site VPN Private IP VPN**. Both tunnels are pinned to IKEv2 with AES256-GCM-16, SHA2-384 and Diffie-Hellman groups 20/21, and the pre-shared keys are stored in AWS Secrets Manager.
+- Customer gateway, and **AWS Site-to-Site VPN Private IP VPN**. Both tunnels are pinned to IKEv2 with AES256-GCM-16, SHA2-384 and Diffie-Hellman groups 20/21, and the pre-shared keys are stored in AWS Secrets Manager and are not exposed in outputs; Terraform state (or CloudFormation describe output) still holds sensitive attributes, protect it accordingly.
 - AWS Transit Gateway, and one Transit Gateway Route Table where the spoke VPCs and the VPN are associated and propagate their routes. The Direct Connect gateway attachment is deliberately kept out of that table (see *Routing design*).
-- Two Spoke VPCs, each of them with one EC2 instance per Availability Zone (Amazon Linux 2023), VPC endpoints (AWS Systems Manager) to test the end-to-end connectivity, and VPC Flow Logs to a KMS-encrypted CloudWatch log group.
+- Two Spoke VPCs, each in two Availability Zones with one EC2 instance per Availability Zone (Amazon Linux 2023), VPC endpoints (AWS Systems Manager) to test the end-to-end connectivity, and VPC Flow Logs to a KMS-encrypted CloudWatch log group.
 
 In both examples, the following variables are defined with default values:
 
@@ -23,7 +23,7 @@ Feel free to change these variables (check each example to see how you can do th
 
 ## Routing design
 
-The Direct Connect gateway attachment to the Transit Gateway is only the **transport** for the Private IP VPN: the IPsec tunnels run over it, and the only prefix announced to on premises over Direct Connect is the Transit Gateway CIDR (the VPN outside addresses). The Transit Gateway has default route-table association and propagation disabled, and only the spoke VPC attachments and the VPN attachment are associated with, and propagate into, the single route table. Because the Direct Connect gateway attachment is never associated or propagated, no route exists that could carry spoke traffic in cleartext over the Direct Connect underlay, in either direction, even while the tunnels are down. Keep it that way when you adapt the sample: adding the spoke CIDRs to the allowed prefixes, or enabling the Transit Gateway defaults, reopens that path.
+The Direct Connect gateway attachment to the Transit Gateway is only the **transport** for the Private IP VPN: the IPsec tunnels run over it, and by default the only prefix announced to on premises over Direct Connect is the Transit Gateway CIDR (the VPN outside addresses). Both variants reject allowed prefixes that overlap a spoke VPC CIDR, are not RFC 1918, or do not cover the Transit Gateway CIDR. The Transit Gateway has default route-table association and propagation disabled, and only the spoke VPC attachments and the VPN attachment are associated with, and propagate into, the single route table. Because the Direct Connect gateway attachment is never associated or propagated, no route exists that could carry spoke traffic in cleartext over the Direct Connect underlay, in either direction, even while the tunnels are down. Keep it that way when you adapt the sample: adding the spoke CIDRs to the allowed prefixes, or enabling the Transit Gateway defaults, reopens that path.
 
 ## Customer gateway prerequisite
 

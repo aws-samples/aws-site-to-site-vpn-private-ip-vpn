@@ -3,6 +3,8 @@
 
 # --- root/main.tf ---
 
+data "aws_partition" "current" {}
+
 # AWS SITE-TO-SITE VPN PRIVATE IP VPN WALKTHROUGH
 # Step 1: Creation of the Direct Connect gateway
 resource "aws_dx_gateway" "dxgw" {
