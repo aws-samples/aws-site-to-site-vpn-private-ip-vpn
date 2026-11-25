@@ -31,6 +31,27 @@ export class PreparationStack extends Stack {
     super(scope, id, props);
     const { AppName, Parameters, ASNNumbers } = props.config;
 
+    // KMS key for every log group in the sample: the two flow-log groups and
+    // the two attachment-lookup function groups. 7-day pending window so the
+    // sample destroys cleanly; production should use 30 days and RETAIN.
+    this.logsKey = new kms.Key(this, 'LogsKey', {
+      description: `kms-key-${AppName} (CloudWatch log groups)`,
+      enableKeyRotation: true,
+      pendingWindow: Duration.days(7),
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+    // CloudWatch Logs may use the key only for log groups in this account and
+    // region (this covers the lookup log groups here and in VpnStack too).
+    this.logsKey.addToResourcePolicy(new iam.PolicyStatement({
+      sid: 'AllowCloudWatchLogs',
+      principals: [new iam.ServicePrincipal(`logs.${this.region}.${this.urlSuffix}`)],
+      actions: ['kms:Encrypt*', 'kms:Decrypt*', 'kms:ReEncrypt*', 'kms:GenerateDataKey*', 'kms:Describe*'],
+      resources: ['*'], // key policies refer to the key itself
+      conditions: {
+        ArnLike: { 'kms:EncryptionContext:aws:logs:arn': this.formatArn({ service: 'logs', resource: '*' }) },
+      },
+    }));
+
     // AWS SITE-TO-SITE VPN PRIVATE IP VPN WALKTHROUGH
 
     // Step 1: Direct Connect gateway
@@ -77,6 +98,7 @@ export class PreparationStack extends Stack {
       resourceType: 'direct-connect-gateway',
       resourceId: dxgw.attrDirectConnectGatewayId,
       attachmentOwner: association,
+      logsKey: this.logsKey,
     });
     this.dxAttachmentId = dxAttachment.attachmentId;
 
@@ -104,25 +126,6 @@ export class PreparationStack extends Stack {
       managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName('AmazonSSMManagedInstanceCore')],
     });
 
-    // KMS key for the flow-log groups. 7-day pending window so the sample
-    // destroys cleanly; production should use 30 days and RETAIN.
-    this.logsKey = new kms.Key(this, 'LogsKey', {
-      description: `kms-key-${AppName} (VPC flow logs)`,
-      enableKeyRotation: true,
-      pendingWindow: Duration.days(7),
-      removalPolicy: RemovalPolicy.DESTROY,
-    });
-    // CloudWatch Logs may use the key only for log groups in this account and region.
-    this.logsKey.addToResourcePolicy(new iam.PolicyStatement({
-      sid: 'AllowCloudWatchLogs',
-      principals: [new iam.ServicePrincipal(`logs.${this.region}.${this.urlSuffix}`)],
-      actions: ['kms:Encrypt*', 'kms:Decrypt*', 'kms:ReEncrypt*', 'kms:GenerateDataKey*', 'kms:Describe*'],
-      resources: ['*'],
-      conditions: {
-        ArnLike: { 'kms:EncryptionContext:aws:logs:arn': this.formatArn({ service: 'logs', resource: '*' }) },
-      },
-    }));
-
     // Flow-log delivery role. The trust conditions bind it to flow logs owned by
     // this account, so another account cannot name it as its delivery role.
     this.flowLogRole = new iam.Role(this, 'FlowLogRole', {
@@ -144,7 +147,8 @@ export class PreparationStack extends Stack {
       resources: ['*'],
     }));
 
-    // Outputs (export names are namespaced by AppName so deployments cannot collide)
+    // Outputs, namespaced by AppName for operators. The stacks wire themselves
+    // through CDK's generated PreparationStack:ExportsOutput* exports.
     new CfnOutput(this, 'DxGatewayId', {
       value: dxgw.attrDirectConnectGatewayId,
       description: 'Direct Connect gateway id',

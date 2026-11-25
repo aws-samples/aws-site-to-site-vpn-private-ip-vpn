@@ -1,5 +1,7 @@
-import { Duration } from 'aws-cdk-lib';
+import { Duration, RemovalPolicy } from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as kms from 'aws-cdk-lib/aws-kms';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as cr from 'aws-cdk-lib/custom-resources';
 import { Construct, IDependable } from 'constructs';
 
@@ -16,6 +18,11 @@ export interface TgwAttachmentLookupProps {
    * service has created the attachment.
    */
   readonly attachmentOwner: IDependable;
+  /**
+   * KMS key for the provider function's log group. The key policy must allow
+   * CloudWatch Logs for log groups in this account and region.
+   */
+  readonly logsKey: kms.IKey;
 }
 
 /**
@@ -51,9 +58,19 @@ export class TgwAttachmentLookup extends Construct {
       outputPaths: ['TransitGatewayAttachments.0.TransitGatewayAttachmentId'],
     };
 
+    // Explicit log group for the provider function: bounded retention and
+    // encrypted like every other log group in the sample. The response logged
+    // there holds attachment metadata only.
+    const logGroup = new logs.LogGroup(this, 'LogGroup', {
+      retention: logs.RetentionDays.ONE_WEEK,
+      encryptionKey: props.logsKey,
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+
     const lookup = new cr.AwsCustomResource(this, 'Resource', {
       onCreate: describe,
       onUpdate: describe,
+      logGroup,
       // The provider runtime's bundled SDK is used; nothing is fetched from npm at deploy time.
       installLatestAwsSdk: false,
       policy: cr.AwsCustomResourcePolicy.fromStatements([

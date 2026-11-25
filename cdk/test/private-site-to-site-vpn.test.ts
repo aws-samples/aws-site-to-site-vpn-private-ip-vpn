@@ -17,6 +17,7 @@ const vpn = new VpnStack(app, 'VpnStack', {
   transitGatewayRouteTable: preparation.transitGatewayRouteTable,
   customerGateway: preparation.customerGateway,
   transportAttachmentId: preparation.dxAttachmentId,
+  logsKey: preparation.logsKey,
 });
 const spokeA = new SpokeVPCsStack(app, 'SpokeVPC-A', {
   config,
@@ -58,6 +59,28 @@ describe('every stack', () => {
       expect(JSON.stringify(lookup.Properties.Create)).toContain('describeTransitGatewayAttachments');
       expect(JSON.stringify(lookup.Properties.Create)).toContain('TransitGatewayAttachments.0.TransitGatewayAttachmentId');
     }
+    // No role in any stack may create, delete or read (PSKs!) VPN connections or DX gateways.
+    const statements = JSON.stringify({ ...template.findResources('AWS::IAM::Policy'), ...template.findResources('AWS::IAM::Role') });
+    expect(statements).not.toMatch(/DeleteVpnConnection|DeleteDirectConnectGateway|CreateVpnConnection|describeVpnConnections/i);
+  });
+
+  test.each(Object.entries(templates))('%s lookup function logs to a KMS-encrypted log group with 7-day retention', (name, template) => {
+    const functions = template.findResources('AWS::Lambda::Function');
+    if (name !== 'PreparationStack' && name !== 'VpnStack') {
+      expect(Object.keys(functions)).toHaveLength(0);
+      return;
+    }
+    expect(Object.keys(functions)).toHaveLength(1);
+    const logGroupRef = Object.values(functions)[0].Properties.LoggingConfig.LogGroup.Ref as string;
+    expect(logGroupRef).toMatch(/AttachmentLookupLogGroup/);
+    const keyArn = name === 'PreparationStack'
+      ? { 'Fn::GetAtt': [Match.stringLikeRegexp('^LogsKey'), 'Arn'] }
+      : { 'Fn::ImportValue': Match.stringLikeRegexp('^PreparationStack:.*LogsKey.*Arn') };
+    template.hasResource('AWS::Logs::LogGroup', {
+      Properties: { RetentionInDays: 7, KmsKeyId: keyArn },
+      DeletionPolicy: 'Delete',
+    });
+    expect(template.toJSON().Resources[logGroupRef].Type).toBe('AWS::Logs::LogGroup');
   });
 
   test.each(Object.entries(templates))('%s is environment-agnostic', (_name, template) => {
@@ -123,8 +146,6 @@ describe('PreparationStack', () => {
         Statement: [{ Action: 'ec2:DescribeTransitGatewayAttachments', Effect: 'Allow', Resource: '*' }],
       },
     });
-    const statements = JSON.stringify(template.findResources('AWS::IAM::Policy'));
-    expect(statements).not.toMatch(/DeleteVpnConnection|DeleteDirectConnectGateway|CreateVpnConnection|describeVpnConnections/i);
   });
 
   test('customer gateway uses the configured on-premises values', () => {

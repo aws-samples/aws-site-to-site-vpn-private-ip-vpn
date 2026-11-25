@@ -24,6 +24,7 @@ new VpnStack(app, 'VpnStack', {
   transitGatewayRouteTable: preparation.transitGatewayRouteTable,
   customerGateway: preparation.customerGateway,
   transportAttachmentId: preparation.dxAttachmentId,
+  logsKey: preparation.logsKey,
 });
 
 for (const [name, vpc] of [['SpokeVPC-A', config.VPCA], ['SpokeVPC-B', config.VPCB]] as const) {

@@ -1,5 +1,6 @@
 import { CfnOutput, Stack, StackProps } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as kms from 'aws-cdk-lib/aws-kms';
 import { Construct } from 'constructs';
 import { Config } from './build-config';
 import { TgwAttachmentLookup } from './tgw-attachment-lookup';
@@ -11,6 +12,8 @@ export interface VpnStackProps extends StackProps {
   readonly customerGateway: ec2.CfnCustomerGateway;
   /** Transit Gateway attachment of the Direct Connect gateway (from PreparationStack). */
   readonly transportAttachmentId: string;
+  /** Shared KMS key for the attachment-lookup log group (PreparationStack). */
+  readonly logsKey: kms.IKey;
 }
 
 /**
@@ -64,6 +67,7 @@ export class VpnStack extends Stack {
       resourceType: 'vpn',
       resourceId: this.vpnConnection.ref,
       attachmentOwner: this.vpnConnection,
+      logsKey: props.logsKey,
     });
 
     new ec2.CfnTransitGatewayRouteTableAssociation(this, 'VpnRouteTableAssociation', {
