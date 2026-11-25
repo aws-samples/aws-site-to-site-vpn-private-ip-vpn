@@ -23,7 +23,7 @@ variable "aws_region" {
   type        = string
   description = "AWS Region to spin up the resources."
 
-  default = "eu-west-2"
+  default = "us-west-1"
 
   validation {
     condition     = can(regex("^[a-z]{2}(-gov)?-[a-z]+-\\d$", var.aws_region))
