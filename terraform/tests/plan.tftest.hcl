@@ -136,6 +136,24 @@ run "defaults" {
     condition     = length(aws_cloudwatch_log_group.flow_logs) == length(local.spoke_vpcs) && alltrue([for lg in aws_cloudwatch_log_group.flow_logs : lg.retention_in_days == 7])
     error_message = "One 7-day flow-log group per spoke VPC is expected."
   }
+
+  # OD-25: a role that can create log groups lets the VPC Flow Logs service
+  # recreate them (unencrypted, no retention) after terraform destroy.
+  assert {
+    condition     = !contains(module.iam_kms.flow_log_role_actions, "logs:CreateLogGroup")
+    error_message = "The VPC Flow Logs role must not be allowed logs:CreateLogGroup."
+  }
+
+  assert {
+    condition     = module.iam_kms.flow_log_role_actions == sort(["logs:CreateLogStream", "logs:DescribeLogGroups", "logs:DescribeLogStreams", "logs:PutLogEvents"])
+    error_message = "The VPC Flow Logs role must be granted exactly CreateLogStream, PutLogEvents, DescribeLogStreams and DescribeLogGroups."
+  }
+
+  # OD-26: the destroy-time wait between the VPN and the Direct Connect association.
+  assert {
+    condition     = time_sleep.vpn_deleted.destroy_duration == "90s" && time_sleep.vpn_deleted.create_duration == null
+    error_message = "time_sleep.vpn_deleted must be planned with destroy_duration = 90s and no create wait."
+  }
 }
 
 # ---------- Addressing checks must reject the pre-remediation defaults ----------
