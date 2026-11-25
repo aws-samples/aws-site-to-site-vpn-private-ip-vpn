@@ -156,9 +156,13 @@ module "vpcs" {
     }
   }
 
+  # The destination ARN is composed from the log group name (known at plan
+  # time) rather than read from the resource: the module decides whether to
+  # create its own log group and role from this value, so it must not be
+  # "known after apply".
   vpc_flow_logs = {
     log_destination_type = "cloud-watch-logs"
-    log_destination      = aws_cloudwatch_log_group.flow_logs[each.key].arn
+    log_destination      = "${module.iam_kms.log_group_arn_prefix}${aws_cloudwatch_log_group.flow_logs[each.key].name}"
     iam_role_arn         = module.iam_kms.vpc_flowlog_role
   }
 }

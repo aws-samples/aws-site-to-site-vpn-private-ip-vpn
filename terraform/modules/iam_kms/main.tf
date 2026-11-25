@@ -14,8 +14,9 @@ locals {
   region     = data.aws_region.current.region
 
   # All VPC Flow Logs log groups created by this sample live under this prefix.
+  log_group_arn_prefix       = "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:"
   flow_log_group_name_prefix = "/aws/vpc-flow-logs/${var.identifier}"
-  flow_log_group_arn_prefix  = "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:${local.flow_log_group_name_prefix}/"
+  flow_log_group_arn_prefix  = "${local.log_group_arn_prefix}${local.flow_log_group_name_prefix}/"
 }
 
 # VPC FLOW LOGS - ROLE AND POLICY

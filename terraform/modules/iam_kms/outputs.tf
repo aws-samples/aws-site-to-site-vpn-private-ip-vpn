@@ -22,3 +22,8 @@ output "flow_log_group_name_prefix" {
   value       = local.flow_log_group_name_prefix
   description = "Name prefix the VPC Flow Logs log groups must use so the role policy and the KMS key policy apply to them."
 }
+
+output "log_group_arn_prefix" {
+  value       = local.log_group_arn_prefix
+  description = "ARN prefix of CloudWatch log groups in this account and Region (up to and including \"log-group:\")."
+}
