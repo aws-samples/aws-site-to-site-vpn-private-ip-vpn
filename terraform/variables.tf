@@ -12,9 +12,12 @@ variable "identifier" {
 
   default = "private-ip-vpn-example"
 
+  # Restricted to characters valid in every name it is embedded in (IAM names,
+  # CloudWatch log group names, Security Group names); at most 40 characters so
+  # the composed IAM names stay within 64 characters.
   validation {
-    condition     = can(regex("^[A-Za-z0-9+=,.@_-]{1,40}$", var.identifier))
-    error_message = "identifier must be 1-40 characters from [A-Za-z0-9+=,.@_-] so the composed IAM names stay within 64 characters."
+    condition     = can(regex("^[A-Za-z0-9._-]{1,40}$", var.identifier))
+    error_message = "identifier must be 1-40 characters from [A-Za-z0-9._-]."
   }
 }
 
@@ -82,7 +85,7 @@ variable "tgw_cidr_blocks" {
 
   validation {
     condition = length(var.tgw_cidr_blocks) > 0 && alltrue([
-      for cidr in var.tgw_cidr_blocks : can(cidrnetmask(cidr)) && tonumber(split("/", cidr)[1]) <= 24
+      for cidr in var.tgw_cidr_blocks : can(cidrnetmask(cidr)) && try(tonumber(split("/", cidr)[1]) <= 24, false)
     ])
     error_message = "tgw_cidr_blocks must contain at least one IPv4 CIDR with a prefix length of /24 or shorter (Transit Gateway requirement)."
   }
