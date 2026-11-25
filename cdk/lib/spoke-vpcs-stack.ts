@@ -30,11 +30,12 @@ export class SpokeVPCsStack extends Stack {
     super(scope, id, props);
     const { config } = props;
 
-    // VPC: isolated subnets only. 'private' hosts the instances and endpoints,
-    // 'tgw' hosts the Transit Gateway attachment ENI.
+    // VPC: two AZs (parity with the Terraform variant's number_azs = 2),
+    // isolated subnets only. 'private' hosts the instances and endpoints,
+    // 'tgw' hosts the Transit Gateway attachment ENIs.
     this.vpc = new ec2.Vpc(this, 'Vpc', {
       ipAddresses: ec2.IpAddresses.cidr(props.vpc.CIDR),
-      maxAzs: 1,
+      maxAzs: 2,
       subnetConfiguration: [
         { cidrMask: 26, name: 'private', subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
         { cidrMask: 28, name: 'tgw', subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
@@ -84,10 +85,11 @@ export class SpokeVPCsStack extends Stack {
     for (const cidr of [config.VPCA.CIDR, config.VPCB.CIDR, ...config.Parameters.OnPremisesCidrs]) {
       instanceSg.addIngressRule(ec2.Peer.ipv4(cidr), ec2.Port.icmpType(8), `ICMP echo request from ${cidr}`);
     }
+    // No egress rule: interface endpoint ENIs only answer.
     const endpointSg = new ec2.SecurityGroup(this, 'EndpointSecurityGroup', {
       vpc: this.vpc,
       description: 'Systems Manager endpoints: HTTPS from the test instances',
-      allowAllOutbound: true,
+      allowAllOutbound: false,
     });
     endpointSg.addIngressRule(instanceSg, ec2.Port.tcp(443), 'HTTPS from the test instances');
 

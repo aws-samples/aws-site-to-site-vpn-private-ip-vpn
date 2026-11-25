@@ -235,11 +235,17 @@ describe.each([
   ['SpokeVPC-A', templates['SpokeVPC-A'], config.VPCA.CIDR],
   ['SpokeVPC-B', templates['SpokeVPC-B'], config.VPCB.CIDR],
 ])('%s', (_name, template, cidr) => {
-  test('VPC with isolated subnets only', () => {
+  test('VPC with two AZs and isolated subnets only', () => {
     template.hasResourceProperties('AWS::EC2::VPC', { CidrBlock: cidr });
     template.resourceCountIs('AWS::EC2::InternetGateway', 0);
     template.resourceCountIs('AWS::EC2::NatGateway', 0);
-    template.resourceCountIs('AWS::EC2::Subnet', 2);
+    // two 'private' + two 'tgw' subnets, one of each per AZ
+    template.resourceCountIs('AWS::EC2::Subnet', 4);
+    const azs = Object.values(template.findResources('AWS::EC2::Subnet')).map((s) => JSON.stringify(s.Properties.AvailabilityZone));
+    expect(new Set(azs).size).toBe(2);
+    template.hasResourceProperties('AWS::EC2::TransitGatewayAttachment', {
+      SubnetIds: [{ Ref: Match.stringLikeRegexp('^Vpctgw.*Subnet1') }, { Ref: Match.stringLikeRegexp('^Vpctgw.*Subnet2') }],
+    });
   });
 
   test('attachment is associated with and propagates into the explicit route table', () => {
@@ -255,9 +261,9 @@ describe.each([
     });
   });
 
-  test('private subnet routes 0.0.0.0/0 to the Transit Gateway after the attachment exists', () => {
-    template.resourceCountIs('AWS::EC2::Route', 1);
-    template.hasResource('AWS::EC2::Route', {
+  test('each private subnet routes 0.0.0.0/0 to the Transit Gateway after the attachment exists', () => {
+    template.resourceCountIs('AWS::EC2::Route', 2);
+    template.allResources('AWS::EC2::Route', {
       Properties: {
         DestinationCidrBlock: '0.0.0.0/0',
         TransitGatewayId: { 'Fn::ImportValue': Match.stringLikeRegexp('^PreparationStack:.*TransitGatewayId') },
@@ -266,13 +272,15 @@ describe.each([
     });
   });
 
-  test('one AL2023 instance per AZ, IMDSv2, encrypted root volume, shared SSM role', () => {
-    template.resourceCountIs('AWS::EC2::Instance', 1);
-    template.hasResourceProperties('AWS::EC2::Instance', {
+  test('one AL2023 instance per AZ (two), IMDSv2, encrypted root volume, shared SSM role', () => {
+    template.resourceCountIs('AWS::EC2::Instance', 2);
+    template.allResourcesProperties('AWS::EC2::Instance', {
       InstanceType: 't3.micro',
       BlockDeviceMappings: [{ DeviceName: '/dev/xvda', Ebs: Match.objectLike({ Encrypted: true }) }],
     });
-    template.hasResourceProperties('AWS::EC2::LaunchTemplate', {
+    const subnets = Object.values(template.findResources('AWS::EC2::Instance')).map((i) => JSON.stringify(i.Properties.SubnetId));
+    expect(new Set(subnets).size).toBe(2);
+    template.allResourcesProperties('AWS::EC2::LaunchTemplate', {
       LaunchTemplateData: { MetadataOptions: { HttpTokens: 'required' } },
     });
     template.hasResourceProperties('AWS::IAM::InstanceProfile', {
@@ -294,11 +302,14 @@ describe.each([
     expect(JSON.stringify(template.findResources('AWS::EC2::SecurityGroup'))).not.toMatch(/"FromPort":80[,}]/);
   });
 
-  test('endpoint SG admits HTTPS from the instance SG only', () => {
+  test('endpoint SG admits HTTPS from the instance SG only and has no egress rule', () => {
     template.hasResourceProperties('AWS::EC2::SecurityGroup', {
       GroupDescription: Match.stringLikeRegexp('^Systems Manager endpoints'),
       SecurityGroupIngress: Match.absent(),
+      // allowAllOutbound: false; CDK emits the no-op ICMP 252 rule that disables the implicit allow-all
+      SecurityGroupEgress: [Match.objectLike({ CidrIp: '255.255.255.255/32', IpProtocol: 'icmp', FromPort: 252, ToPort: 86 })],
     });
+    template.resourceCountIs('AWS::EC2::SecurityGroupEgress', 0);
     template.resourceCountIs('AWS::EC2::SecurityGroupIngress', 1);
     template.hasResourceProperties('AWS::EC2::SecurityGroupIngress', {
       IpProtocol: 'tcp', FromPort: 443, ToPort: 443,
