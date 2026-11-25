@@ -11,6 +11,10 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.74"
     }
+    time = {
+      source  = "hashicorp/time"
+      version = "~> 0.14"
+    }
   }
 
   # The state file contains sensitive values (for example the VPN tunnel

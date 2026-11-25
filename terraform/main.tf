@@ -67,6 +67,19 @@ resource "aws_dx_gateway_association" "dxgw_tgw_association" {
   }
 }
 
+# Destroy-time wait between the VPN and the Direct Connect gateway association.
+# After EC2 reports the Private IP VPN as deleted, Direct Connect still reports
+# it as present for a short time, and deleting the association in that window
+# fails with "Cannot disassociate Transit Gateway: Direct Connect Gateway ...
+# has non-deleted Private IP VPN" (observed on the deploy test). The VPN depends
+# on this resource, so terraform destroy deletes the VPN, waits 90 s here, then
+# deletes the association. No effect on create.
+resource "time_sleep" "vpn_deleted" {
+  destroy_duration = "90s"
+
+  depends_on = [aws_dx_gateway_association.dxgw_tgw_association]
+}
+
 # Step 4: Creation of the Customer gateway (CGW)
 resource "aws_customer_gateway" "cgw" {
   bgp_asn    = var.asn_numbers.customer_side
@@ -129,6 +142,10 @@ resource "aws_vpn_connection" "private_ip_vpn" {
   tags = {
     Name = "vpn-${var.identifier}"
   }
+
+  # Destroyed before time_sleep.vpn_deleted, which then waits before the
+  # Direct Connect gateway association is deleted (see that resource).
+  depends_on = [time_sleep.vpn_deleted]
 }
 
 # OTHER RESOURCES
