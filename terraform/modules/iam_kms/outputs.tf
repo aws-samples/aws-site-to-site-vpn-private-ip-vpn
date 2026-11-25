@@ -9,11 +9,16 @@ output "vpc_flowlog_role" {
 }
 
 output "ec2_iam_instance_profile" {
-  value       = aws_iam_instance_profile.ec2_instance_profile.id
-  description = "EC2 instance profile to use in the EC2 instace(s) to create."
+  value       = aws_iam_instance_profile.ec2_instance_profile.name
+  description = "EC2 instance profile to use in the EC2 instance(s) to create."
 }
 
 output "kms_arn" {
   value       = aws_kms_key.log_key.arn
   description = "ARN of the KMS key created."
+}
+
+output "flow_log_group_name_prefix" {
+  value       = local.flow_log_group_name_prefix
+  description = "Name prefix the VPC Flow Logs log groups must use so the role policy and the KMS key policy apply to them."
 }
