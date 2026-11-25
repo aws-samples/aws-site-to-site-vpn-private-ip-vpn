@@ -189,12 +189,13 @@ describe('PreparationStack', () => {
         }],
       },
     });
-    // write actions scoped to this account/region; DescribeLogGroups (no resource-level support) on '*'
+    // write actions scoped to this account/region, no logs:CreateLogGroup (OD-25);
+    // DescribeLogGroups (no resource-level support) on '*'
     template.hasResourceProperties('AWS::IAM::Policy', {
       PolicyDocument: {
         Statement: [
           {
-            Action: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogStreams'],
+            Action: ['logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogStreams'],
             Effect: 'Allow',
             Resource: { 'Fn::Join': ['', [...PARTITION_ARN_PREFIX, ':logs:', { Ref: 'AWS::Region' }, ':', { Ref: 'AWS::AccountId' }, ':*']] },
           },

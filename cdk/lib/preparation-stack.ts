@@ -138,8 +138,11 @@ export class PreparationStack extends Stack {
     });
     // Write actions are scoped to this account and region's log groups;
     // logs:DescribeLogGroups has no resource-level support, so it gets '*'.
+    // No logs:CreateLogGroup: the stacks create the flow-log groups (KMS,
+    // 7-day retention). With it, the Flow Logs service recreated both groups
+    // unencrypted and without retention after the stacks deleted them.
     this.flowLogRole.addToPolicy(new iam.PolicyStatement({
-      actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogStreams'],
+      actions: ['logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogStreams'],
       resources: [this.formatArn({ service: 'logs', resource: '*' })],
     }));
     this.flowLogRole.addToPolicy(new iam.PolicyStatement({
