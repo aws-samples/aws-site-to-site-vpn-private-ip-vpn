@@ -1,5 +1,5 @@
 {
-  "app": "npx ts-node --prefer-ts-exts bin/private-site-to-site-vpn.ts",
+  "app": "npx --no-install ts-node --prefer-ts-exts bin/private-site-to-site-vpn.ts",
   "watch": {
     "include": [
       "**"
@@ -29,6 +29,8 @@
     "@aws-cdk/aws-iam:minimizePolicies": true,
     "@aws-cdk/core:validateSnapshotRemovalPolicy": true,
     "@aws-cdk/aws-codepipeline:crossAccountKeyAliasStackSafeResourceName": true,
+    "@aws-cdk/customresources:installLatestAwsSdkDefault": false,
+    "@aws-cdk/core:defaultCrossStackReferences": "strong",
     "@aws-cdk/core:target-partitions": [
       "aws",
       "aws-cn"
