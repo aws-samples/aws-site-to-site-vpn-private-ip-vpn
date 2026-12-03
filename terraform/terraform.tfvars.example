@@ -1,0 +1,26 @@
+# Copy to terraform.tfvars (gitignored) and replace the values with the ones
+# from your hybrid network. Never commit real on-premises addresses or ASNs.
+
+identifier = "private-ip-vpn-example"
+aws_region = "eu-west-2"
+
+# Leave empty to create a new Direct Connect gateway, or reuse an existing one.
+dxgw_id = ""
+
+asn_numbers = {
+  amazon_side_dxgw = 64531
+  amazon_side_tgw  = 64532
+  customer_side    = 64533
+}
+
+# Transit Gateway CIDR: the AWS-side VPN outside addresses are allocated here.
+# Must not overlap the spoke VPCs (10.0.0.0/24, 10.0.1.0/24) or on premises.
+tgw_cidr_blocks = ["10.255.255.0/24"]
+
+# Private IP of your on-premises VPN device; must be inside on_premises_cidrs.
+customer_gateway_ip = "10.100.0.1"
+on_premises_cidrs   = ["10.100.0.0/16"]
+
+# Prefixes announced to on premises over Direct Connect. Leave unset (null) to
+# announce only tgw_cidr_blocks; do not add the spoke CIDRs here.
+# dxgw_allowed_prefixes = ["10.255.255.0/24"]

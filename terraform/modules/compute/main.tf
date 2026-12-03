@@ -3,24 +3,10 @@
 
 # --- modules/compute/main.tf ---
 
-# LINUX 2 AMI
-data "aws_ami" "amazon_linux" {
-  most_recent = true
-  owners      = ["amazon"]
-
-  filter {
-    name = "name"
-    values = [
-      "amzn-ami-hvm-*-x86_64-gp2",
-    ]
-  }
-
-  filter {
-    name = "owner-alias"
-    values = [
-      "amazon",
-    ]
-  }
+# AMAZON LINUX 2023 AMI - resolved from the public SSM parameter so every apply
+# launches the current image of a supported family.
+data "aws_ssm_parameter" "al2023" {
+  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 }
 
 # EC2 INSTANCE SECURITY GROUPS
@@ -55,11 +41,11 @@ resource "aws_security_group" "spoke_vpc_sg" {
   }
 }
 
-# EC2 INSTACE (1 per AZ in each VPC)
+# EC2 INSTANCE (1 per AZ in each VPC)
 resource "aws_instance" "ec2_instance" {
   count = var.number_azs
 
-  ami                         = data.aws_ami.amazon_linux.id
+  ami                         = data.aws_ssm_parameter.al2023.insecure_value
   associate_public_ip_address = false
   instance_type               = var.instance_type
   vpc_security_group_ids      = [aws_security_group.spoke_vpc_sg.id]
