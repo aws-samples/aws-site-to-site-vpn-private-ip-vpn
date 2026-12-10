@@ -24,11 +24,23 @@ variable "vpc_subnets" {
 }
 
 variable "endpoints_security_group" {
-  type        = any
-  description = "Information about the Security Groups to create - for the VPC endpoints."
+  type = object({
+    name        = string
+    description = string
+  })
+  description = "Name and description of the Security Group to create for the VPC endpoints."
+}
+
+variable "instance_security_group_id" {
+  type        = string
+  description = "Security Group of the EC2 instances allowed to reach the endpoints over HTTPS."
 }
 
 variable "endpoints_service_names" {
-  type        = any
-  description = "Information about the VPC endpoints to create."
+  type = map(object({
+    name        = string
+    type        = string
+    private_dns = bool
+  }))
+  description = "VPC endpoints to create: service name, endpoint type and whether private DNS is enabled."
 }

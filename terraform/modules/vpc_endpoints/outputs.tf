@@ -5,7 +5,7 @@
 
 output "endpoints" {
   value       = { for k, v in aws_vpc_endpoint.endpoint : k => v.id }
-  description = "VPC Endpoints DNS information."
+  description = "VPC endpoint IDs created, keyed by service."
 }
 
 output "endpoint_dns" {
