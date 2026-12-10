@@ -1,160 +1,165 @@
-# AWS Site-to-Site VPN Private IP VPN - AWS CDK (Typescript)
+# AWS Site-to-Site VPN Private IP VPN - AWS CDK (TypeScript)
 
-This repository contains AWS CDK code to deploy an AWS Site-to-Site VPN Private IP VPN over AWS Direct Connect. The following resources are created by default:
+This directory contains AWS CDK code to deploy an AWS Site-to-Site VPN Private IP VPN over AWS Direct Connect. Four stacks create the following resources:
 
-- Direct Connect gateway. By default, both examples create a new Direct Connect gateway resource. If you want to test this code over an existing Direct Connect gateway, check each specific example to understand how you can configure this.
-- Customer gateway, and **AWS Site-to-Site VPN Private IP VPN**.
-- AWS Transit Gateway, and one Transit Gateway Route Table where all the VPCs and the VPN will be associated and they will propagate their routes.
-- Two Spoke VPCs, each of them with EC2 instances and VPC endpoints (AWS Systems Manager) to test the end-to-end connectivity.
+- **PreparationStack**: a Direct Connect gateway, an AWS Transit Gateway with one explicit route table, the Direct Connect gateway association (the VPN transport), the customer gateway, and the IAM roles and KMS key shared by the spoke VPCs.
+- **VpnStack**: the **AWS Site-to-Site VPN Private IP VPN**, associated with and propagating into the Transit Gateway route table.
+- **SpokeVPC-A** and **SpokeVPC-B**: one spoke VPC each, spanning two Availability Zones and attached to the Transit Gateway, with one EC2 test instance per Availability Zone (two per spoke), AWS Systems Manager VPC endpoints (so you can open a Session Manager session to test connectivity), security groups, and VPC flow logs to an encrypted CloudWatch log group.
 
-In both examples, the following variables are defined with default values:
+The following values are defined in a configuration file with defaults:
 
-- ASN numbers: AWS-side (for the Transit Gateway and the Direct Connect gateway), and customer-side (for the Customer gateway).
-- Transit Gateway CIDR block - used for the private Outer IPs when creating the VPN.
-- Allowed prefixes - AWS-side CIDR blocks to add in the Direct Connect gateway (if created)
-- Customer gateway IP - use the private IP of your device on premises.
-
-Feel free to change these variables (check each example to see how you can do that) to build the Private IP VPN connection with values from your hybrid network.
+- ASN numbers: AWS-side (for the Transit Gateway and the Direct Connect gateway), and customer-side (for the customer gateway).
+- Transit Gateway CIDR block - used for the private outside IPs of the VPN tunnels.
+- Allowed prefixes - AWS-side CIDR blocks announced to on premises over Direct Connect (by default the Transit Gateway CIDR only).
+- Customer gateway IP - the private IP of your VPN device on premises.
+- On-premises CIDRs - the ranges allowed to reach the test instances.
+- Spoke VPC CIDRs.
 
 ![Architecture diagram](../images/aws_s2s_private_ip_vpn.png)
 
-**The resources deployed and the architectural pattern they follow is purely for demonstration/testing purposes**. Take it as an example on how to create all the necessary resources to build a Private IP VPN on top of a Direct Connect connection. The AWS Direct Connect connection and Transit VIF required to finish the end-to-end connectivity are not built in this example. The configuration of the VPN tunnels in the on-premises routers is done as an usual AWS Site-to-Site VPN connection (check the documentation in the *References* section).
+**The resources deployed and the architectural pattern they follow are purely for demonstration/testing purposes**. Take it as an example of how to create the resources needed to build a Private IP VPN on top of a Direct Connect connection. The AWS Direct Connect connection and Transit VIF required to finish the end-to-end connectivity are not built in this example. The configuration of the VPN tunnels in the on-premises routers is done as for a usual AWS Site-to-Site VPN connection (check the documentation in the *References* section).
 
-## Environment Setup
+**Do not deploy the CDK and the Terraform variants into the same account and region at the same time.** Both create a customer gateway from the same IP and ASN, and `CreateCustomerGateway` is idempotent on those values: the second variant would be handed the first one's gateway, and destroying either variant would then break the other. Deploy one, destroy it, then deploy the other.
 
-If you choose an AWS Cloud9 environment, it will contain all the tools and software to use this repository right away. Alternately anything with a command line and a text editor should do the trick! You can follow the getting started guide for Cloud9 [here](https://aws.amazon.com/cloud9/getting-started/)
+## How the routing is isolated
+
+The Transit Gateway is created with default route-table association and propagation **disabled**, and one explicit route table is created. Only the two spoke VPC attachments and the VPN attachment are associated with that table and propagate into it. The Direct Connect gateway attachment is deliberately left out: it is only the *transport* that carries the IPsec tunnels, and it must never be a data path. If it were in the table, prefixes learned in cleartext over the Transit VIF would compete with the ones learned over the VPN, and packets arriving on the Direct Connect attachment could be forwarded into the spokes without ever having been encrypted.
+
+For the same reason the allowed prefixes announced to on premises over Direct Connect are, by default, the Transit Gateway CIDR only (the VPN outside addresses); the validator requires the list to cover the Transit Gateway CIDR and refuses any prefix that overlaps a spoke. The spoke CIDRs are advertised to on premises over the VPN's BGP sessions, inside the tunnels.
+
+## Customer gateway prerequisite
+
+The VPN pins its tunnel options on both tunnels: IKEv2 only, AES256-GCM-16 for phase 1 and phase 2, SHA2-384 integrity, Diffie-Hellman groups 20 and 21, and `StartupAction: start` (AWS initiates the tunnels). Your on-premises device must support that set or the tunnels will not come up. Change the values in `lib/private-vpn-stack.ts` if your device needs a different (ideally not weaker) set.
+
+Pre-shared keys are generated by AWS and stored in AWS Secrets Manager (`PreSharedKeyStorage: SecretsManager`). They do not appear in the CloudFormation outputs or templates, and `aws ec2 describe-vpn-connections` returns `PreSharedKey: null` for each tunnel. Read the keys from Secrets Manager when you configure your device. The service deletes the secret together with the VPN connection.
+
+## Environment setup
 
 ### CDK
 
-If you're using Cloud9, you should already have the CDK installed (**use version 2**). Otherwise, you can follow [these instructions](https://docs.aws.amazon.com/cdk/latest/guide/getting_started.html#getting_started_install) to install the AWS CDK (version 2).
+Install the AWS CDK CLI (version 2) by following [these instructions](https://docs.aws.amazon.com/cdk/v2/guide/getting_started.html). Node.js 20 or later is required.
 
 ### Modules
 
-After installing the CDK, install the required NPM modules for the project by running:
+Install the pinned dependencies from the lockfile:
 
 ```bash
-npm install
+npm ci
 ```
 
-### Deployment Account
+#### Development dependencies
 
-Configure your AWS CLI Credentials to work against the account you will deploy to.
+`npm ci` reports 18 moderate `npm audit` findings. All of them are in `glob`/`minimatch` versions pulled in by `jest` (the test runner) and are never part of what is deployed; npm's only automatic fix is a downgrade to jest 29, which this sample does not take. `npm audit --omit=dev` still shows one of them because the lockfile hoists the affected `minimatch` to the top level without marking it dev-only (`aws-cdk-lib` uses its own bundled copy). The findings are accepted as-is, with no `overrides` in `package.json`.
 
-- If you're in an AWS Cloud9 environment this should already be done for you!
-- If you're not using AWS Cloud9 configure the AWS CLI using [these](https://docs.aws.amazon.com/cli/latest/userguide/cli-chap-configure.html) instructions.
+### Deployment account
 
-Be sure to set the region to match the region you wish to deploy to. For example:
+Configure your AWS CLI credentials and region for the account you will deploy to, following [these](https://docs.aws.amazon.com/cli/latest/userguide/cli-chap-configure.html) instructions. For example:
 
 ```bash
 export AWS_REGION=eu-west-1
+aws sts get-caller-identity
 ```
 
-Run a quick test to make sure the credentials are working. The following command should list the buckets in your deployment account (if you have the right permissions):
-
-```bash
-aws s3 ls 
-```
+The stacks are environment-agnostic: they deploy to whatever account and region the CLI is configured for.
 
 ### Bootstrap
 
-The CDK requires a place to put assets it builds.  Bootstrap this account to handle this by running. **If you've done this before in this account you can skip this step.**
+The CDK needs a place to store assets (the attachment-lookup function code). Bootstrap the account and region once:
 
 ```bash
-cdk bootstrap
+npx cdk bootstrap
 ```
 
-## Deployment instructions
+## Configuration
 
-The initial parameters can be found in *config/parameters.yaml*. There you can find the default values of the variables needed to build the environment:
+The sample values live in `config/parameters.yaml`:
 
 ```yaml
 AppName: "private-ip-vpn-example"
 
 ASNNumbers:
-  AmazonSideDXGW : 64531
-  AmazonSideTGW : 64532
-  CustomerSide : 64533
+  AmazonSideDXGW: 64531
+  AmazonSideTGW: 64532
+  CustomerSide: 64533
 
 Parameters:
-  TGWCIDR : "10.0.0.0/24"
-  DXPrefixes : "10.0.0.0/8"
-  CGWIP : "10.0.0.1"
+  TGWCIDR: "10.255.255.0/24"
+  DXPrefixes:
+    - "10.255.255.0/24"
+  CGWIP: "10.100.0.1"
+  OnPremisesCidrs:
+    - "10.100.0.0/16"
 
 VPCA:
-  CIDR: "10.0.1.0/24"
-  CIDRtoTGW: "10.0.2.0/24"
+  CIDR: "10.0.0.0/24"
 
 VPCB:
-  CIDR: "10.0.2.0/24"
-  CIDRtoTGW: "10.0.1.0/24"
+  CIDR: "10.0.1.0/24"
 ```
 
-## Configure
+Copy it to `config/<name>.yaml`, edit the values for your network, and pass `-c config=<name>` to every `cdk` command (without it, `parameters` is used). The name may only contain letters, digits, `-` and `_`. Remember the Direct Connect connection and Transit VIF are not created here, so the sample on-premises values are placeholders; provide yours to build end-to-end connectivity.
 
-Create your own configuration file in the 'config' folder in this project, or deploy using the sample configuration file `parameters.yaml`. Feel free to change the default values to ones more suitable for your environment. Remember the Direct Connect and Transit VIF are not created in this example, so the on-premises values provided are not real - provide yours to build end-to-end connectivity.
+Every value is validated before anything is synthesized, and a bad value fails with a message naming the field. The rules are:
 
-Copy this file to a new file, and set it up the way you want for a deployment!
+- only the keys shown above are accepted; an unknown key (for example the retired `CIDRtoTGW`) is an error that names it;
+- all CIDRs and the customer gateway IP are RFC 1918, written as decimal octets without leading zeros;
+- the Transit Gateway CIDR is /24 or larger; each spoke CIDR is between /16 and /24 (two /26 and two /28 subnets are carved from it);
+- the two spoke CIDRs, the Transit Gateway CIDR and the on-premises CIDRs do not overlap each other;
+- the customer gateway IP is a host address inside one of `OnPremisesCidrs` (not its network or broadcast address) and outside every spoke and Transit Gateway CIDR;
+- `DXPrefixes` (what AWS announces to on premises) cover the Transit Gateway CIDR, do not overlap `OnPremisesCidrs` or either spoke CIDR, and contain no duplicates;
+- the Amazon-side ASNs are private (64512-65534 or 4200000000-4294967294), the customer ASN is 1-4294967294 and not one of the AWS-reserved values (7224, 9059, 10124, 17493), and all three differ.
 
-### Synth Test
+### Synth
 
-After your configuration is set up the way you wish, execute this command to verify the configuration file contents are correct.
-
-**NOTE**: Nothing gets deployed by a 'synth' command, but instead it just validates the configuration contents and generates templates in the `cdk.out` folder.
-
-You will need pass the configuration file as an option on the command line.
+Synthesize all four stacks to check the configuration and inspect the templates in `cdk.out/`. Nothing is deployed:
 
 ```bash
-cdk synth PreparationStack -c config=[configuration-file]
-cdk synth VpnStack -c config=[configuration-file]
+npx cdk synth -c config=<name>
 ```
 
-Replace `[configuration-file]` with the filename in the 'config' directory you want to synth, or use the sample configuration `parameters`. Errors in the configuration file will be caught and shown.
-
-### Deploy
-
-Once you're comfortable that everything looks good, you can first deploy the preparation stack with all the required components to later deploy the VPN, by running:
+### Test
 
 ```bash
-cdk deploy PreparationStack -c config=[configuration-file]
+npm run build
+npm test
 ```
 
-And when the Transit Gateway attachment is in the 'available' state, you can deploy the Private IP VPN by running:
+## Deployment
+
+Deploy the stacks in this order. `VpnStack` and both spoke stacks import values from `PreparationStack` only (the two spokes do not depend on `VpnStack` or on each other), so `PreparationStack` must be first and last to be destroyed.
 
 ```bash
-cdk deploy VpnStack -c config=[configuration-file]
+npx cdk deploy PreparationStack -c config=<name>
+npx cdk deploy VpnStack -c config=<name>
+npx cdk deploy SpokeVPC-A -c config=<name>
+npx cdk deploy SpokeVPC-B -c config=<name>
 ```
 
-Replace `[configuration-file]` with the filename in the 'config' directory you want to deploy, or use the sample configuration `parameters`.
+Deploying all four stacks takes around 15 minutes, most of it waiting for the Transit Gateway attachments.
+
+`PreparationStack` completes once the Direct Connect gateway association is `associated`; the Transit Gateway attachment it creates is looked up at the end of that deployment and passed to `VpnStack` as the VPN transport. Neither step needs an existing Direct Connect connection.
+
+To test connectivity, open a Session Manager session to one of the two instances in a spoke (the instances have no key pair and no public IP) and ping an instance in the other spoke or a host on premises. The instance security groups allow ICMP echo requests from the two spoke CIDRs and from `OnPremisesCidrs` only. The endpoint security groups accept HTTPS from the instances and have no egress rule (interface endpoints only answer).
 
 ### Clean up
 
-After completing your demo, delete the two AWS CloudFormation Stack created using AWS CDK command:
+Destroy all four stacks with one command, which deletes them in the order given (reverse of deployment):
 
 ```bash
-cdk destroy VpnStack
+npx cdk destroy SpokeVPC-B SpokeVPC-A VpnStack PreparationStack -c config=<name>
 ```
 
-In order to continue with the second stack deletion, first disassociate the AWS Transit Gateway from the AWS DirectConnect Gateway:
-
-1. Go to AWS DirectConnect Gateway console
-![DX-console](images/dxgw-console.png)
-2. Select the AWS DXGW created and go to the *Gateway associations* tab
-![DX-disassociation](images/dxgw-disassociation.png)
-3. Click on the orange button and Disassociate
-4. Once in the Gateway associations tab, the AWS TGW is disassociated (takes 20min aprox.) delete the last stack with the following command:
-
-```bash
-cdk destroy PreparationStack
-```
+Or run the same order one stack at a time. A test destroy finished cleanly in about 12 minutes. The Direct Connect gateway association is a native CloudFormation resource, so `PreparationStack` disassociates the Transit Gateway itself; that deletion alone takes a few minutes. Every CloudWatch log group (the two flow-log groups and the two attachment-lookup function groups) has 7-day retention, is encrypted with the shared KMS key and is deleted with its stack. The KMS key is scheduled for deletion with a 7-day pending window (production deployments should use 30 days and retain the key).
 
 ## References
 
 - AWS Blog: [Introducing AWS Site-to-Site VPN Private IP VPNs](https://aws.amazon.com/blogs/networking-and-content-delivery/introducing-aws-site-to-site-vpn-private-ip-vpns/)
 - AWS Documentation: [AWS Site-to-Site VPN - Getting Started](https://docs.aws.amazon.com/vpn/latest/s2svpn/SetUpVPNConnections.html)
+- AWS Documentation: [Site-to-Site VPN tunnel options](https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html)
 
 ## Security
 
-See [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications) for more information.
+See [CONTRIBUTING](../CONTRIBUTING.md#security-issue-notifications) for more information.
 
 ## License
 

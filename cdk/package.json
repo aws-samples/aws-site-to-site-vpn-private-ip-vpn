@@ -1,6 +1,6 @@
 {
   "name": "private-site-to-site-vpn",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "bin": {
     "private-site-to-site-vpn": "bin/private-site-to-site-vpn.js"
   },
@@ -11,19 +11,19 @@
     "cdk": "cdk"
   },
   "devDependencies": {
-    "@types/jest": "^27.5.2",
-    "@types/jquery": "^3.5.14",
-    "@types/node": "10.17.27",
-    "@types/prettier": "2.6.0",
-    "aws-cdk": "2.30.0",
+    "@types/jest": "^30.0.0",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "22.20.7",
+    "aws-cdk": "2.1149.0",
     "jest": "^30.5.2",
-    "ts-jest": "^27.1.4",
-    "ts-node": "^10.8.1",
-    "typescript": "~3.9.7"
+    "ts-jest": "~29.4.15",
+    "ts-node": "~10.9.2",
+    "typescript": "~5.9.3"
   },
   "dependencies": {
     "aws-cdk-lib": "2.278.0",
-    "constructs": "^10.0.0",
+    "constructs": "^10.5.0",
+    "js-yaml": "^4.1.0",
     "source-map-support": "^0.5.21"
   }
 }
