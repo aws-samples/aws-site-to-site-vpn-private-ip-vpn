@@ -3,6 +3,8 @@
 
 # --- root/main.tf ---
 
+data "aws_partition" "current" {}
+
 # AWS SITE-TO-SITE VPN PRIVATE IP VPN WALKTHROUGH
 # Step 1: Creation of the Direct Connect gateway
 resource "aws_dx_gateway" "dxgw" {
@@ -13,6 +15,9 @@ resource "aws_dx_gateway" "dxgw" {
 }
 
 # Step 2: Creation of the AWS Transit Gateway
+# Default route table association and propagation are disabled: every
+# attachment is placed in the explicit route table below on purpose, and the
+# Direct Connect gateway attachment (the VPN transport) is deliberately left out.
 resource "aws_ec2_transit_gateway" "tgw" {
   amazon_side_asn                 = var.asn_numbers.amazon_side_tgw
   default_route_table_association = "disable"
@@ -24,23 +29,55 @@ resource "aws_ec2_transit_gateway" "tgw" {
   tags = {
     Name = "transit_gateway-${var.identifier}"
   }
+
+  lifecycle {
+    precondition {
+      condition     = length(local.overlapping_pairs) == 0
+      error_message = "Spoke VPC, Transit Gateway and on-premises CIDRs must not overlap: ${join("; ", local.overlapping_pairs)}."
+    }
+    precondition {
+      condition     = length(local.non_rfc1918_blocks) == 0
+      error_message = "All CIDRs must be RFC 1918 private ranges: ${join(", ", local.non_rfc1918_blocks)}."
+    }
+  }
 }
 
-# Step 3: Transit Gateway association to the Direct Connect gateway
+# Step 3: Transit Gateway association to the Direct Connect gateway.
+# Only the Transit Gateway CIDR is announced to on premises by default, so the
+# spoke VPCs are reachable solely through the encrypted VPN.
 resource "aws_dx_gateway_association" "dxgw_tgw_association" {
   dx_gateway_id         = local.dxgw_id
   associated_gateway_id = aws_ec2_transit_gateway.tgw.id
 
-  allowed_prefixes = var.dxgw_allowed_prefixes
+  allowed_prefixes = local.dxgw_allowed_prefixes
+
+  lifecycle {
+    precondition {
+      condition     = length(local.tgw_cidrs_not_announced) == 0
+      error_message = "dxgw_allowed_prefixes must cover every Transit Gateway CIDR (on premises must reach the VPN outside addresses); not covered: ${join(", ", local.tgw_cidrs_not_announced)}."
+    }
+    precondition {
+      condition     = length(local.dxgw_prefixes_overlapping_spokes) == 0
+      error_message = "dxgw_allowed_prefixes must not overlap the spoke VPC CIDRs (that would expose them in cleartext over Direct Connect): ${join("; ", local.dxgw_prefixes_overlapping_spokes)}."
+    }
+    precondition {
+      condition     = length(local.non_rfc1918_dxgw_prefixes) == 0
+      error_message = "dxgw_allowed_prefixes must be RFC 1918 private ranges: ${join(", ", local.non_rfc1918_dxgw_prefixes)}."
+    }
+  }
 }
 
-data "aws_ec2_transit_gateway_dx_gateway_attachment" "tgw_dxgw_attachment" {
-  transit_gateway_id = aws_ec2_transit_gateway.tgw.id
-  dx_gateway_id      = local.dxgw_id
+# Destroy-time wait between the VPN and the Direct Connect gateway association.
+# After EC2 reports the Private IP VPN as deleted, Direct Connect still reports
+# it as present for a short time, and deleting the association in that window
+# fails with "Cannot disassociate Transit Gateway: Direct Connect Gateway ...
+# has non-deleted Private IP VPN" (observed on the deploy test). The VPN depends
+# on this resource, so terraform destroy deletes the VPN, waits 90 s here, then
+# deletes the association. No effect on create.
+resource "time_sleep" "vpn_deleted" {
+  destroy_duration = "90s"
 
-  depends_on = [
-    aws_dx_gateway_association.dxgw_tgw_association
-  ]
+  depends_on = [aws_dx_gateway_association.dxgw_tgw_association]
 }
 
 # Step 4: Creation of the Customer gateway (CGW)
@@ -52,62 +89,126 @@ resource "aws_customer_gateway" "cgw" {
   tags = {
     Name = "customer_gateway-${var.identifier}"
   }
+
+  lifecycle {
+    precondition {
+      condition     = local.cgw_in_on_premises
+      error_message = "customer_gateway_ip (${var.customer_gateway_ip}) must be inside one of on_premises_cidrs (${join(", ", var.on_premises_cidrs)})."
+    }
+    precondition {
+      condition     = length(local.cgw_in_aws_blocks) == 0
+      error_message = "customer_gateway_ip (${var.customer_gateway_ip}) must not be inside the spoke VPC or Transit Gateway CIDRs (found in ${join(", ", local.cgw_in_aws_blocks)})."
+    }
+  }
 }
 
-# Step 5: Creation of the AWS Site-to-Site Private IP VPN
+# Step 5: Creation of the AWS Site-to-Site Private IP VPN.
+# The Direct Connect gateway attachment is the transport for the IPsec tunnels
+# only; the VPN gets its own Transit Gateway attachment, used in the routing below.
 resource "aws_vpn_connection" "private_ip_vpn" {
   customer_gateway_id                     = aws_customer_gateway.cgw.id
   outside_ip_address_type                 = "PrivateIpv4"
   transit_gateway_id                      = aws_ec2_transit_gateway.tgw.id
-  transport_transit_gateway_attachment_id = data.aws_ec2_transit_gateway_dx_gateway_attachment.tgw_dxgw_attachment.id
+  transport_transit_gateway_attachment_id = aws_dx_gateway_association.dxgw_tgw_association.transit_gateway_attachment_id
   type                                    = "ipsec.1"
+
+  # The tunnel pre-shared keys are generated by AWS and stored in AWS Secrets
+  # Manager; they are not exposed in outputs. The state still holds sensitive
+  # computed attributes of this resource, protect it accordingly.
+  preshared_key_storage = "SecretsManager"
+
+  # Tunnel options - CUSTOMER GATEWAY PREREQUISITE
+  # Both tunnels only negotiate IKEv2 with AES-256-GCM, SHA2-384 and DH groups
+  # 20/21 (ECP-384/521). Configure the on-premises device with the same proposal
+  # set; the AWS defaults (which include IKEv1 and smaller DH groups) are not offered.
+  tunnel1_ike_versions                 = ["ikev2"]
+  tunnel1_phase1_encryption_algorithms = ["AES256-GCM-16"]
+  tunnel1_phase1_integrity_algorithms  = ["SHA2-384"]
+  tunnel1_phase1_dh_group_numbers      = [20, 21]
+  tunnel1_phase2_encryption_algorithms = ["AES256-GCM-16"]
+  tunnel1_phase2_integrity_algorithms  = ["SHA2-384"]
+  tunnel1_phase2_dh_group_numbers      = [20, 21]
+  tunnel1_startup_action               = "start"
+
+  tunnel2_ike_versions                 = ["ikev2"]
+  tunnel2_phase1_encryption_algorithms = ["AES256-GCM-16"]
+  tunnel2_phase1_integrity_algorithms  = ["SHA2-384"]
+  tunnel2_phase1_dh_group_numbers      = [20, 21]
+  tunnel2_phase2_encryption_algorithms = ["AES256-GCM-16"]
+  tunnel2_phase2_integrity_algorithms  = ["SHA2-384"]
+  tunnel2_phase2_dh_group_numbers      = [20, 21]
+  tunnel2_startup_action               = "start"
 
   tags = {
     Name = "vpn-${var.identifier}"
   }
-}
 
-data "aws_ec2_transit_gateway_vpn_attachment" "vpn_tgw_attachment" {
-  transit_gateway_id = aws_ec2_transit_gateway.tgw.id
-  vpn_connection_id  = aws_vpn_connection.private_ip_vpn.id
+  # Destroyed before time_sleep.vpn_deleted, which then waits before the
+  # Direct Connect gateway association is deleted (see that resource).
+  depends_on = [time_sleep.vpn_deleted]
 }
 
 # OTHER RESOURCES
+# VPC Flow Logs destinations: one encrypted log group per spoke VPC, delivered
+# through the single flow-logs role created in modules/iam_kms.
+resource "aws_cloudwatch_log_group" "flow_logs" {
+  for_each = local.spoke_vpcs
+
+  name              = "${module.iam_kms.flow_log_group_name_prefix}/${each.key}"
+  retention_in_days = each.value.flow_log_config.retention_in_days
+  kms_key_id        = module.iam_kms.kms_arn
+
+  tags = {
+    Name = "${each.key}-flow-logs-${var.identifier}"
+  }
+}
+
 # Spoke VPCs (from locals.tf)
 module "vpcs" {
   for_each = local.spoke_vpcs
   source   = "aws-ia/vpc/aws"
-  version  = "1.4.1"
+  version  = "4.9.0"
 
   name       = each.key
   cidr_block = each.value.cidr_block
   az_count   = each.value.number_azs
 
+  transit_gateway_id = aws_ec2_transit_gateway.tgw.id
+  transit_gateway_routes = {
+    private = "0.0.0.0/0"
+  }
+
   subnets = {
     private = {
-      name_prefix  = "private"
-      cidrs        = slice(each.value.private_subnets, 0, each.value.number_azs)
-      route_to_nat = false
-      route_to_transit_gateway = ["0.0.0.0/0"]
+      name_prefix = "private"
+      cidrs       = slice(each.value.private_subnets, 0, each.value.number_azs)
     }
     transit_gateway = {
       name_prefix                                     = "tgw"
       cidrs                                           = slice(each.value.tgw_subnets, 0, each.value.number_azs)
-      transit_gateway_id                              = aws_ec2_transit_gateway.tgw.id
       transit_gateway_default_route_table_association = false
       transit_gateway_default_route_table_propagation = false
     }
   }
 
+  # The destination ARN is composed from the log group name (known at plan
+  # time) rather than read from the resource: the module decides whether to
+  # create its own log group and role from this value, so it must not be
+  # "known after apply".
   vpc_flow_logs = {
-    log_destination_type = each.value.flow_log_config.log_destination_type
-    retention_in_days    = each.value.flow_log_config.retention_in_days
+    log_destination_type = "cloud-watch-logs"
+    log_destination      = "${module.iam_kms.log_group_arn_prefix}${aws_cloudwatch_log_group.flow_logs[each.key].name}"
     iam_role_arn         = module.iam_kms.vpc_flowlog_role
-    kms_key_id           = module.iam_kms.kms_arn
   }
 }
 
 # Transit Gateway Route Table, Associations, and Propagations
+# One route table shared by the spoke VPC attachments and the VPN attachment.
+# The Direct Connect gateway attachment is NOT associated or propagated, so no
+# route can ever send spoke traffic over the cleartext Direct Connect underlay.
+# Note: every prefix the on-premises peer advertises over the VPN (including
+# more-specific ones) is accepted into this table, and the two spokes can reach
+# each other through it.
 resource "aws_ec2_transit_gateway_route_table" "tgw_rt" {
   transit_gateway_id = aws_ec2_transit_gateway.tgw.id
   tags = {
@@ -124,7 +225,7 @@ resource "aws_ec2_transit_gateway_route_table_association" "spoke_tgw_associatio
 }
 
 resource "aws_ec2_transit_gateway_route_table_association" "vpn_tgw_association" {
-  transit_gateway_attachment_id  = data.aws_ec2_transit_gateway_vpn_attachment.vpn_tgw_attachment.id
+  transit_gateway_attachment_id  = aws_vpn_connection.private_ip_vpn.transit_gateway_attachment_id
   transit_gateway_route_table_id = aws_ec2_transit_gateway_route_table.tgw_rt.id
 }
 
@@ -137,7 +238,7 @@ resource "aws_ec2_transit_gateway_route_table_propagation" "spoke_tgw_propagatio
 }
 
 resource "aws_ec2_transit_gateway_route_table_propagation" "vpn_tgw_propagation" {
-  transit_gateway_attachment_id  = data.aws_ec2_transit_gateway_vpn_attachment.vpn_tgw_attachment.id
+  transit_gateway_attachment_id  = aws_vpn_connection.private_ip_vpn.transit_gateway_attachment_id
   transit_gateway_route_table_id = aws_ec2_transit_gateway_route_table.tgw_rt.id
 }
 
@@ -161,18 +262,17 @@ module "vpc_endpoints" {
   for_each = module.vpcs
   source   = "./modules/vpc_endpoints"
 
-  identifier               = var.identifier
-  vpc_name                 = each.key
-  vpc_id                   = each.value.vpc_attributes.id
-  vpc_subnets              = values({ for k, v in each.value.private_subnet_attributes_by_az : k => v.id })
-  endpoints_security_group = local.security_groups.endpoints
-  endpoints_service_names  = local.endpoint_service_names
+  identifier                 = var.identifier
+  vpc_name                   = each.key
+  vpc_id                     = each.value.vpc_attributes.id
+  vpc_subnets                = values({ for k, v in each.value.private_subnet_attributes_by_az : k => v.id })
+  endpoints_security_group   = local.security_groups.endpoints
+  instance_security_group_id = module.compute[each.key].security_group_id
+  endpoints_service_names    = local.endpoint_service_names
 }
 
 # IAM Roles and KMS Key used in several resources (EC2 instances, and VPC Flow Logs)
 module "iam_kms" {
   source     = "./modules/iam_kms"
   identifier = var.identifier
-  aws_region = var.aws_region
 }
-
